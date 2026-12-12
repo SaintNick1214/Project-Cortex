@@ -5,25 +5,27 @@ payload versions are independent of CLI/SDK releases. Consumers read `catalog.js
 and `payloads/<template-id>/<template-version>/`; no application, SDK, provider,
 framework, graph or CLI dependency executes when reading this package.
 
-The release script deliberately selects the three reviewed canonical sources. For
-the current runtime candidate, run `node scripts/assemble-canonical.mjs --append`
-to add application version `1.4.0` to catalog `1.3.0`, preserving the existing
-`1.2.0` and `1.3.0` application payloads. Adding changed bytes to an existing application version
-is refused. Use `node scripts/assemble-canonical.mjs --append /absolute/new-output`
-to stage the combined package. The explicit `npm run assemble` replacement mode is
-reserved for intentionally replacing all owned catalog/payload outputs.
-Neither CLI build nor any package lifecycle runs assembly. The lower-level assembler
+Catalog 2.0.0 ships Basic, Chat SDK and Vercel AI quickstart 1.6.0.
+These applications require SDK ^0.50.0 and, where used, provider ^0.50.0.
+The previous CLI selects the highest application version before checking
+compatibility. A separate catalog major keeps CLI 0.39 on compatible 1.x releases.
+
+The repository preserves previous application versions. Run
+`node scripts/assemble-canonical.mjs --append /absolute/new-output` to stage
+the combined catalog and verify immutable older payloads. The publisher runs
+`npm run assemble` in its checkout to pack only the three current canonical
+applications. Neither CLI builds nor package lifecycle scripts run assembly. The lower-level assembler
 also accepts an explicit JSON configuration and a new output directory:
 
 ```sh
 node scripts/assemble.mjs /absolute/release-inputs.json /absolute/new-output
 ```
 
-Configuration is `{ "catalogVersion": "1.3.0", "templates": [...] }`. Each selection
+Configuration is `{ "catalogVersion": "2.0.0", "templates": [...] }`. Each selection
 declares `id` (`basic`, `vercel-ai-quickstart` or `chat-sdk`), `version`, absolute
 `source`, portable `provenance`, `manager` (`npm` or `pnpm`), `envNames`, optional
 `envExamples`, and boolean `backend`/`graph`. The manifest version must match the
-selection. SDK/provider dependencies become release-default `^0.39.0`; other
+selection. SDK/provider dependencies become release-default `^0.50.0`; other
 manifest fields and source files retain their values. Proof candidate overrides
 belong to the CLI installer, never this catalog.
 
@@ -44,7 +46,7 @@ before creating the output; existing output directories are refused.
 Canonical Basic/Vercel/Chat assembly follows the accepted Task13 source handoff.
 The emitted directory includes a lifecycle-free package manifest and can be packed
 independently with ordinary `npm pack`. CLI builds do not invoke either assembler.
-Version `1.4.0` applications compose the SDK's complete versioned runtime backend
+Version `1.6.0` applications compose the SDK's complete versioned runtime backend
 with their private app schema and registrations. Retained `1.2.0` payloads use the
 separate reviewed legacy composer; a changed SDK closure must pass that composer's
 existing source checks before legacy integration can proceed.
