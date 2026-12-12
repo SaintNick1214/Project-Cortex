@@ -61,7 +61,8 @@ jobs:
       CONVEX_DEPLOY_KEY: '${{ secrets.CORTEX_CI_CONVEX_DEPLOY_KEY }}'
       CONVEX_DEPLOY_KEY_CLI: '${{ secrets.CORTEX_CI_CONVEX_DEPLOY_KEY_CLI }}'
       CORTEX_CI_MODEL_MANIFEST_ID: '${{ vars.CORTEX_CI_MODEL_MANIFEST_ID }}'
-      CORTEX_CI_MODEL_MANIFEST_REVISION: '${{ vars.CORTEX_CI_MODEL_MANIFEST_REVISION }}'
+      # Pin the reviewed disposable CI revision in the same commit as its compiled proofs.
+      CORTEX_CI_MODEL_MANIFEST_REVISION: '21'
     name: Deploy & Provision Scoped Runtime Fixtures
     runs-on: ubuntu-latest
     if: |

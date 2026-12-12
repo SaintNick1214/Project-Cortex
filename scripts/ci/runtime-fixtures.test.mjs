@@ -47,9 +47,18 @@ test("issued JWT has a verifiable RS256 signature and exact issuer/audience/subj
   assert.equal(authConfigSource(env).includes("PRIVATE KEY"), false);
 });
 
-test("refuses weak keys and invalid token clocks", () => {
-  const weak = generateKeyPairSync("rsa", { modulusLength: 1024 });
-  assert.throws(() => publicJwks({ ...valid(), CORTEX_CI_AUTH_PRIVATE_KEY: weak.privateKey.export({ type: "pkcs8", format: "pem" }) }), /CI_FIXTURE_RSA_KEY_INVALID/);
+test("refuses RSA keys below 2048 bits without generating a weak key", t => {
+  const env = valid();
+  // Simulate the boundary on the next private-key inspection only.
+  const details = t.mock.getter(Object.getPrototypeOf(keys.privateKey), "asymmetricKeyDetails",
+    () => ({ modulusLength: 2047 }), { times: 1 });
+  assert.throws(() => publicJwks(env), /CI_FIXTURE_RSA_KEY_INVALID/);
+  assert.equal(details.mock.callCount(), 1);
+  assert.equal(keys.privateKey.asymmetricKeyDetails.modulusLength, 2048);
+  assert.equal(publicJwks(env).keys[0].alg, "RS256");
+});
+
+test("refuses invalid token clocks", () => {
   assert.throws(() => issueFixtureToken(valid(), "sdk", "owner", NaN), /CI_FIXTURE_TOKEN_TIME_INVALID/);
 });
 

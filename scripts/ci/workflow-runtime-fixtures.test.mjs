@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import yaml from "js-yaml";
+import { RELEASE_GATEWAY_POLICY_MANIFEST_V21 } from "../../convex-dev/runtimeGatewayReleaseQualificationsV21.ts";
 import cliJestConfig from "../../packages/cortex-cli/jest.config.js";
 
 const source = readFileSync(new URL("../../.github/workflows/pr-checks.yml", import.meta.url), "utf8");
@@ -23,6 +24,13 @@ test("workflow parses and guards both disposable targets before auth writes or s
   for (const job of ["setup-and-purge", "cleanup-runtime-fixtures", "test-typescript", "test-cli", "test-vercel-ai-provider"]) {
     assert.equal(jobs[job].env.CORTEX_CI_DISPOSABLE_DEPLOYMENTS, "${{ vars.CORTEX_CI_DISPOSABLE_DEPLOYMENTS }}");
   }
+});
+
+test("disposable CI selects the reviewed revision while the operator selects the manifest ID", () => {
+  const setup = jobs["setup-and-purge"].env;
+  assert.equal(setup.CORTEX_CI_MODEL_MANIFEST_ID, "${{ vars.CORTEX_CI_MODEL_MANIFEST_ID }}");
+  assert.equal(setup.CORTEX_CI_MODEL_MANIFEST_REVISION, String(RELEASE_GATEWAY_POLICY_MANIFEST_V21.revision));
+  assert.equal(RELEASE_GATEWAY_POLICY_MANIFEST_V21.classification, "reviewed-actual");
 });
 
 test("consumer jobs issue scoped JWTs without operator keys and preserve honest complete discovery", () => {
