@@ -82,7 +82,7 @@ test("rejected development keys report only fixed categories for both roles", ()
       [key.replace("dev:", "prod:"), "TYPE"],
       [key.replace("dev:", "preview:"), "TYPE"],
       [key.slice(4), "TYPE"],
-      [key.replace("|", ""), "DELIMITER"],
+      [key.replaceAll("|", ""), "DELIMITER"],
       [key + "|extra", "DELIMITER"],
       [key.replace("owned-", "bad_"), "DEPLOYMENT_NAME"],
       [key.replace("synthetic-secret", ""), "TOKEN_MISSING"],
