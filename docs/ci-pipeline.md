@@ -108,6 +108,10 @@ names), then checks SDK before CLI. It stops at the first error.
 - `CI_TARGET_NOT_APPROVED_DISPOSABLE` means the deployment name is outside the
   allowlist. `CI_DEPLOYMENT_URL_MISMATCH` means the exact URL check failed.
 
+A passing check confirms target selection only. Check the SDK and CLI deploy
+steps separately for authentication failures. Both cleanup steps run the same
+check before contacting either deployment, so one invalid setting can block both.
+
 If a rerun repeats an error after a correction, check the repository entry's
 update time. [GitHub reads repository secrets when a run is queued](https://docs.github.com/en/actions/reference/security/secrets).
 On the next push to a trusted, ready PR with managed changes, verify a **new run
