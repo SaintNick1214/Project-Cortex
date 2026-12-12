@@ -917,7 +917,7 @@ export async function readFiniteLogs(
         headers: {
           Authorization: `Convex ${target.key}`,
           "Content-Type": "application/json",
-          "Convex-Client": "npm-cli-1.46.0",
+          "Convex-Client": `npm-cli-${CONVEX_VERSION}`,
         },
       },
     );

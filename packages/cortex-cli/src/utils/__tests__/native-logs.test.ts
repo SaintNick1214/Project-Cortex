@@ -61,7 +61,7 @@ async function server(handler: http.RequestListener): Promise<{
   fs.mkdirSync(path.join(root, "node_modules/convex/bin"), { recursive: true });
   fs.writeFileSync(
     path.join(root, "node_modules/convex/package.json"),
-    '{"name":"convex","version":"1.46.0","bin":"bin/main.js"}',
+    '{"name":"convex","version":"1.51.2","bin":"bin/main.js"}',
   );
   fs.writeFileSync(path.join(root, "node_modules/convex/bin/main.js"), "");
   fs.mkdirSync(path.join(root, ".convex/local/default"), { recursive: true });
@@ -184,7 +184,7 @@ describe("bounded internal native logs compatibility", () => {
       path.join(target.project, "node_modules/convex/package.json"),
       '{"name":"convex","version":"1.45.0","bin":"bin/main.js"}',
     );
-    await expect(readFiniteLogs(target)).rejects.toThrow("1.46.0");
+    await expect(readFiniteLogs(target)).rejects.toThrow("1.51.2");
     expect(fixture.requests).toEqual([]);
   });
   it("refuses redirects and never forwards the selected key to another server", async () => {

@@ -42,7 +42,7 @@ describe("current canonical catalog prospective integration",()=>{
     const prepared=await prepareTemplateInit(target,id,inputs());
     expect(prepared.template.version).toBe("1.6.0");
     const integration=await prepareTemplateIntegration(prepared,{dryRun:true,graph:"none"});
-    expect(integration?.summary).toMatchObject({sdkVersion:"0.50.0",packageManager:id==="chat-sdk"?"pnpm":"npm"});
+    expect(integration?.summary).toMatchObject({sdkVersion:"0.50.0",convexVersion:"1.51.2",packageManager:id==="chat-sdk"?"pnpm":"npm"});
     expect(integration?.summary?.conflicts).toEqual([]);
     expect((await applyPreparedTemplateInit(prepared,{dryRun:true})).status).toBe("dry-run");
     expect(await tree(parent)).toEqual(before);

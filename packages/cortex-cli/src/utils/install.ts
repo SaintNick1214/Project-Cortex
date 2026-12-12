@@ -17,7 +17,7 @@ import {
 
 import { planSelectedBackend, assertSelectedBackendPlanCurrent, applySelectedBackendPlan } from "./runtime-backend.js";
 
-export const CONVEX_VERSION = "1.46.0";
+export const CONVEX_VERSION = "1.51.2";
 export interface InstallOptions {
   yes?: boolean;
   local?: boolean;

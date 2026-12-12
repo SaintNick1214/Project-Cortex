@@ -285,7 +285,7 @@ describe("installer preservation", () => {
     const before = tree(project),
       options = { sdkPackage: source, install: false, deploy: false };
     const dry = await installSdk(project, { ...options, dryRun: true });
-    expect(dry.convexVersion).toBe("1.46.0");
+    expect(dry.convexVersion).toBe("1.51.2");
     expect(tree(project)).toEqual(before);
     await installSdk(project, options);
     const manifest = JSON.parse(
@@ -294,7 +294,7 @@ describe("installer preservation", () => {
     expect(manifest.scripts.build).toBe("custom");
     expect(manifest.version).toBe("7.0.0");
     expect(manifest.dependencies.other).toBe("2.0.0");
-    expect(manifest.dependencies.convex).toBe("1.46.0");
+    expect(manifest.dependencies.convex).toBe("1.51.2");
     for (const name of [
       ".env.local",
       ".convex/state",

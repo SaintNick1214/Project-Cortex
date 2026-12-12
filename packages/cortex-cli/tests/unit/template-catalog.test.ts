@@ -66,7 +66,7 @@ function catalog(
         schemaVersion: 1,
         apiVersion: 1,
         provenance: "canonical/basic@1.1.0",
-        compatibility: { sdk: "^0.50.0", convex: "1.46.0" },
+        compatibility: { sdk: "^0.50.0", convex: "1.51.2" },
         envNames: ["CONVEX_URL"],
         envExamples: [".env.local.example"],
         backend,
@@ -87,7 +87,7 @@ const app = (text = "old") => ({
     name: "{{PROJECT_NAME}}",
     version: "1.1.0",
     private: true,
-    dependencies: { "@cortexmemory/sdk": "^0.50.0", convex: "1.46.0" },
+    dependencies: { "@cortexmemory/sdk": "^0.50.0", convex: "1.51.2" },
     scripts: { start: "node src/main.js" },
   }),
   "src/main.js": text,
@@ -120,7 +120,7 @@ async function fixture(
 }
 it("mixed epochs verify all bytes and prepare the newest compatible release while old selections refuse", async () => {
   const older = app("older");
-  older["package.json"] = JSON.stringify({ ...JSON.parse(older["package.json"]), dependencies: { "@cortexmemory/sdk": "^0.38.0", convex: "1.46.0" } });
+  older["package.json"] = JSON.stringify({ ...JSON.parse(older["package.json"]), dependencies: { "@cortexmemory/sdk": "^0.38.0", convex: "1.51.2" } });
   const r = await fixture(older, "1.2.0");
   const newFiles = app("newer");
   newFiles["package.json"] = JSON.stringify({ ...JSON.parse(newFiles["package.json"]), version: "1.10.0" });
@@ -381,9 +381,9 @@ describe("verified offline catalog resolution", () => {
     ["0.39.0", "^0.38.0", false],
     ["0.50.0", "^0.39.0", false],
     ["0.50.0", "^0.50.0", true],
-    ["1.46.0", ">=1.31.6 <2.0.0", true],
+    ["1.51.2", ">=1.31.6 <2.0.0", true],
     ["1.30.0", ">=1.31.6", false],
-    ["1.46.0", "latest", false],
+    ["1.51.2", "latest", false],
   ] as const)("matches stable compatibility %s %s => %s", (v, r, e) =>
     expect(satisfiesTemplateRange(v, r)).toBe(e),
   );
@@ -468,7 +468,7 @@ describe("ownership orchestration and command outcomes", () => {
   });
   it.each(["0.50.0", "0.39.0", "0.38.0"])("explicit %s candidates validate identity/capability/version and rendered bytes record the actual override", async version => {
     const data = app(), range = "^" + version;
-    data["package.json"] = JSON.stringify({ ...JSON.parse(data["package.json"]), dependencies: { "@cortexmemory/sdk": range, convex: "1.46.0" } });
+    data["package.json"] = JSON.stringify({ ...JSON.parse(data["package.json"]), dependencies: { "@cortexmemory/sdk": range, convex: "1.51.2" } });
     const source = await fixture(data), candidate = await root();
     const metadata = JSON.parse(await fs.readFile(path.join(source, "catalog.json"), "utf8")) as TemplateCatalog;
     metadata.templates[0].compatibility.sdk = range;

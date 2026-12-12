@@ -53,7 +53,7 @@ function fixture(script?: string): { root: string; config: CLIConfig } {
   );
   fs.writeFileSync(
     path.join(root, "node_modules/convex/package.json"),
-    '{"name":"convex","version":"1.46.0","bin":{"convex":"bin/main.js"},"type":"module"}',
+    '{"name":"convex","version":"1.51.2","bin":{"convex":"bin/main.js"},"type":"module"}',
   );
   fs.writeFileSync(
     path.join(root, "node_modules/convex/bin/main.js"),
@@ -147,7 +147,7 @@ describe("selected installed-bin process boundary", () => {
       const modules = path.join(root, "node_modules"), selected = path.join(modules, "convex");
       let packageRoot = selected;
       if (layout !== "npm") {
-        packageRoot = path.join(modules, ".pnpm/convex@1.46.0_react@19.2.4/node_modules/convex");
+        packageRoot = path.join(modules, ".pnpm/convex@1.51.2_react@19.2.4/node_modules/convex");
         fs.mkdirSync(path.dirname(packageRoot), { recursive: true });
         fs.renameSync(selected, packageRoot);
         fs.symlinkSync(layout === "pnpm-relative" ? path.relative(modules, packageRoot) : packageRoot, selected, "dir");
@@ -201,7 +201,7 @@ describe("selected installed-bin process boundary", () => {
       path.join(root, "node_modules/convex/package.json"),
       '{"name":"convex","version":"1.45.0","bin":"bin/main.js"}',
     );
-    expect(() => resolveInstalledConvex(root)).toThrow("1.46.0");
+    expect(() => resolveInstalledConvex(root)).toThrow("1.51.2");
     fs.rmSync(path.join(root, "node_modules/convex"), { recursive: true });
     expect(() => resolveInstalledConvex(root)).toThrow(
       "no global or npx fallback",
@@ -493,7 +493,7 @@ describe("authority and real native registry", () => {
     expect(report.ok).toBe(true);
     expect(report.node).toEqual({ version: process.version, supported: isSupportedNodeVersion(process.versions.node) });
     expect(report.dependencies.sdk).toBe("0.50.0");
-    expect(report.dependencies.convex).toBe("1.46.0");
+    expect(report.dependencies.convex).toBe("1.51.2");
     expect(report.backend.compatibility).toBe("unknown");
     expect(report.graph.status).toBe("external-prerequisites");
     expect(JSON.stringify(config)).toBe(before);

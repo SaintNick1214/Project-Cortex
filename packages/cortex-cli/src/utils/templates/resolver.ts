@@ -25,11 +25,11 @@ export interface TemplateRuntimeVersions {
   provider: string;
   convex: string;
 }
-export const templateRuntimeVersions: TemplateRuntimeVersions = {
+export const templateRuntimeVersions: Readonly<TemplateRuntimeVersions> = Object.freeze({
   sdk: "0.50.0",
   provider: "0.50.0",
-  convex: "1.46.0",
-};
+  convex: "1.51.2",
+});
 export interface ResolvedCatalog {
   source: string;
   kind: "directory" | "tarball";

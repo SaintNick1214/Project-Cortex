@@ -10,9 +10,12 @@ The TypeScript SDK, CLI and Vercel AI provider ship together at 0.50.0.
 - Configure a host reranker with `recallReranker` and opt in per request with
   `rerank: true` or a candidate limit. The SDK preserves the original evidence
   and reports whether scoring succeeded, fell back or was skipped.
-- Update the SDK and CLI together. The CLI uses Convex 1.46.0 and the independent
+- Update the SDK and CLI together. The CLI uses the independent
   `@cortexmemory/templates@2.0.0` catalog for Basic, Chat SDK and Vercel AI
   quickstart 1.6.0. Projects using CLI 0.39 stay on the 1.x catalog.
+- Use Convex 1.51.2 for its updated WebSocket dependency. The SDK and apps use
+  Zod 4.6.7. The web templates use Next.js 16.4.6, and the Basic app updates
+  Hono and its Node adapter.
 - The backend includes gated storage for evidence-backed fact assertions.
   Legacy user export excludes `runtimeFactAssertionHeads` and
   `runtimeFactAssertionVersions`. Schema checks classify these tables.
