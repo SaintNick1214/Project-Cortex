@@ -1,0 +1,131 @@
+// Internal, disposable qualification only. Uses a single host-bound row.
+// There is intentionally no admission path from a public function or application.
+import { internalAction, internalMutation, internalQuery } from "./_generated/server";
+import type { QueryCtx } from "./_generated/server";
+import { makeFunctionReference, getServiceToken } from "convex/server";
+import { v } from "convex/values";
+import { semanticHash } from "../src/domain/profile";
+import { canonicalModelJson } from "../src/domain/model-policy";
+import { contract, modes, requireCheck, identity, observe, plan, type Mode } from "./ciObservationNative";
+
+const cfg: {hostDigest:string;batch:string;role:"sdk"|"cli";armUntil:number;deadline:number;permits:Record<string,string>;requests:Record<string,string>;source:string} = __OBSERVATION_CONFIG__;
+const allowed:readonly Mode[]=cfg.role==="sdk"?modes.slice(0,1):modes.slice(1);
+const table="ciObservation151Temporary" as const;
+const hashPattern=/^[a-f0-9]{64}$/;
+const route=async (batch:string)=>{
+  requireCheck(batch===cfg.batch && await semanticHash(process.env.CONVEX_CLOUD_URL??"")===cfg.hostDigest,"WRONG_HOST");
+  requireCheck(!process.env.CONVEX_INTERNAL_AI_GATEWAY_HOST || process.env.CONVEX_INTERNAL_AI_GATEWAY_HOST==="https://ai-gateway.convex.dev","UNEXPECTED_GATEWAY");
+};
+async function onlyRow(ctx:Pick<QueryCtx,"db">,batch:string) {
+  await route(batch);
+  const rows=await ctx.db.query(table).take(2);
+  requireCheck(rows.length===1 && rows[0].batch===batch && rows[0].role===cfg.role,"NO_JOURNAL");
+  return rows[0];
+}
+function live() { requireCheck(Date.now()+65000<cfg.deadline,"LEASE_CLOSED"); }
+const batchArgs={batch:v.string()};
+export const initialize=internalMutation({args:batchArgs,handler:async(ctx,{batch})=>{
+  await route(batch);live();
+  requireCheck(Date.now()<cfg.armUntil && (await ctx.db.query(table).take(1)).length===0,"ALREADY_INITIALIZED");
+  requireCheck(Object.keys(cfg.permits).length===allowed.length && Object.keys(cfg.requests).length===allowed.length &&
+    allowed.every(k=>hashPattern.test(cfg.permits[k]) && hashPattern.test(cfg.requests[k])),"BAD_PERMITS");
+  await ctx.db.insert(table,{batch,role:cfg.role,entries:[],closed:false});
+  return {status:"ARMED",role:cfg.role,capacity:allowed.length};
+}});
+export const status=internalQuery({args:batchArgs,handler:async(ctx,{batch})=>{
+  const row=await onlyRow(ctx,batch);
+  return {batch,role:cfg.role,closed:row.closed,entries:row.entries,deadline:cfg.deadline,armUntil:cfg.armUntil};
+}});
+const statusRef=makeFunctionReference<"query",{batch:string},{role:string;closed:boolean;entries:unknown[]}>("ciObservation151:status");
+export const check=internalAction({args:batchArgs,handler:async(ctx,{batch})=>{
+  await route(batch);live();
+  const state=await ctx.runQuery(statusRef,{batch});
+  requireCheck(state.role===cfg.role && !state.closed && !state.entries.length,"NOT_FRESH");
+  for(const mode of allowed) requireCheck(await identity(await plan(mode))===cfg.requests[mode],"INPUT_DRIFT");
+  try {
+    // No model endpoint is accessed here. Token never leaves this action.
+    const t=await getServiceToken("ai-gateway");
+    requireCheck(typeof t==="string" && t.length>0,"NO_TOKEN");
+    return {status:"ENTITLED",batch,role:cfg.role,capacity:allowed.length,deadline:cfg.deadline,source:cfg.source};
+  } catch (e) {
+    const reason=e instanceof Error?e.message:"";
+    return {status:"UNAVAILABLE",role:cfg.role,
+      code:["AiGatewayDisabled","AiGatewayUnavailable","SpendingLimitExceeded"].find(c=>reason.includes(c))??"TOKEN_UNAVAILABLE"};
+  }
+}});
+const inputArgs={batch:v.string(),mode:v.string(),permit:v.string()};
+const canonicalMode=(s:string):Mode=>{
+  const mode=allowed.find(x=>x===s);
+  requireCheck(mode,"WRONG_MODE");return mode;
+};
+export const reserve=internalMutation({args:{...inputArgs,requestDigest:v.string()},handler:async(ctx,args)=>{
+  const row=await onlyRow(ctx,args.batch);live();
+  const mode=canonicalMode(args.mode);
+  requireCheck(!row.closed && row.entries.length<allowed.length && mode===allowed[row.entries.length] &&
+    row.entries.every(x=>x.state==="observed") && cfg.requests[mode]===args.requestDigest &&
+    await semanticHash(args.permit)===cfg.permits[mode],"DISPATCH_REFUSED");
+  const checkedAt=Date.now(),ordinal=row.entries.length;
+  const entry={mode,state:"reserved",checkedAt,requestDigest:args.requestDigest,liability:contract(mode).liability};
+  await ctx.db.patch(table,row._id,{entries:[...row.entries,entry]});
+  return {checkedAt,ordinal};
+}});
+export const record=internalMutation({args:{batch:v.string(),mode:v.string(),ordinal:v.number(),evidence:v.string(),success:v.boolean()},
+  handler:async(ctx,args)=>{
+    const row=await onlyRow(ctx,args.batch);
+    const entry=row.entries[args.ordinal];
+    requireCheck(!row.closed && args.ordinal===row.entries.length-1 && entry?.mode===args.mode &&
+      entry.state==="reserved" && args.evidence.length<8192 && Date.now()<cfg.deadline,"NO_PENDING_REQUEST");
+    const completedAt=Date.now();
+    const stored={...entry,completedAt,evidence:args.evidence,state:args.success?"observed":"unknown"};
+    await ctx.db.patch(table,row._id,{entries:[...row.entries.slice(0,-1),stored],closed:!args.success});
+    return {status:stored.state,completedAt};
+}});
+const reserveRef=makeFunctionReference<"mutation",{batch:string;mode:string;permit:string;requestDigest:string},{checkedAt:number;ordinal:number}>("ciObservation151:reserve");
+const recordRef=makeFunctionReference<"mutation",{batch:string;mode:string;ordinal:number;evidence:string;success:boolean},{status:string;completedAt:number}>("ciObservation151:record");
+export const issue=internalAction({args:inputArgs,handler:async(ctx,args)=>{
+  await route(args.batch);live();
+  const mode=canonicalMode(args.mode);
+  requireCheck(hashPattern.test(args.permit) && await semanticHash(args.permit)===cfg.permits[mode],"DISPATCH_REFUSED");
+  const request=await plan(mode);
+  const requestDigest=await identity(request);
+  const receipt=await ctx.runMutation(reserveRef,{...args,requestDigest});
+  const controller=new AbortController();
+  const timer=setTimeout(()=>controller.abort(),request.timeoutMs);
+  const pending:Record<string,unknown>={};
+  let encoded:string,success=false;
+  try{
+    live();
+    const facts=await observe(request,controller.signal,pending);
+    requireCheck(!controller.signal.aborted && Date.now()<cfg.deadline,"LATE_RESULT");
+    encoded=canonicalModelJson(facts);
+    success=true;
+  } catch(error) {
+    // No retries. An ambiguous response counts as a spent attempt.
+    const labels=["UNSUPPORTED_CONTRACT","CONTRACT_MISMATCH","UNSUPPORTED_PRICE","MALFORMED_RESPONSE","MODEL_MISMATCH",
+      "IMAGE_COUNT","PNG_INVALID","PNG_DIMENSIONS","EMBEDDING_TERMINAL","EMBEDDING_SIZE","CHAT_TERMINAL","CHAT_EMPTY",
+      "SCHEMA_RESPONSE","STREAM_ABORT","STREAM_MODEL","STREAM_SIZE","STREAM_REASON","STREAM_TERMINAL","USAGE_INVALID",
+      "USAGE_MISSING","MISSING_ID","LATE_RESULT","LEASE_CLOSED"];
+    const code=error && typeof error==="object" && "statusCode" in error ? error.statusCode : undefined;
+    const reason=labels.find(x=>error instanceof Error && error.message===x) ??
+      (typeof code==="number" && [400,401,403,404,408,409,413,422,429,500,502,503,504].includes(code) ? "GATEWAY_HTTP_"+code :
+      controller.signal.aborted ? "REQUEST_TIMEOUT" : "NATIVE_OUTCOME_UNCONFIRMED");
+    encoded=JSON.stringify({mode,reason,...pending});
+  } finally {clearTimeout(timer);}
+  const report=await ctx.runMutation(recordRef,{batch:args.batch,mode,ordinal:receipt.ordinal,evidence:encoded,success});
+  return {role:cfg.role,mode,requestDigest,...receipt,...report,evidence:encoded};
+}});
+export const stop=internalMutation({args:batchArgs,handler:async(ctx,{batch})=>{
+  const row=await onlyRow(ctx,batch);
+  requireCheck(row.entries.every(x=>x.state!=="reserved"),"PENDING_OUTCOME");
+  await ctx.db.patch(table,row._id,{closed:true});return {status:"CLOSED",role:cfg.role};
+}});
+export const retire=internalMutation({args:batchArgs,handler:async(ctx,{batch})=>{
+  const row=await onlyRow(ctx,batch);
+  requireCheck(Date.now()>=cfg.armUntil && (row.closed || Date.now()>cfg.deadline+30000),"NOT_READY_TO_RETIRE");
+  await ctx.db.delete(table,row._id);
+  return {status:"RETIRED",role:cfg.role,attempts:row.entries.length,unknown:row.entries.filter(x=>x.state!=="observed").length};
+}});
+export const retired=internalQuery({args:batchArgs,handler:async(ctx,{batch})=>{
+  await route(batch);
+  return {status:Date.now()>=cfg.armUntil && !(await ctx.db.query(table).take(1)).length?"EMPTY":"NOT_EMPTY",role:cfg.role};
+}});
