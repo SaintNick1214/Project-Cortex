@@ -5,7 +5,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 // This policy is deliberately specific to the approved public repository. It does
 // not infer vendor authority, scan freshness or an administrative merge audit.
-export const sourcePolicy = Object.freeze({ repository: 'SaintNick1214/Project-Cortex', repositoryId: 1082186834, snykUser: 63267399, snykContext: 'security/snyk (nicholasgeil)', category: '/language:javascript-typescript', environment: '{"language":"javascript-typescript"}', analysisKey: '.github/workflows/security.yml:codeql-analysis', engine: '2.27.3', engines: Object.freeze(['2.27.3', '2.27.4']) });
+export const sourcePolicy = Object.freeze({ repository: 'SaintNick1214/Project-Cortex', repositoryId: 1082186834, snykUser: 63267399, snykContext: 'security/snyk (nicholasgeil)', category: '/language:javascript-typescript', environment: '{"language":"javascript-typescript"}', analysisKey: '.github/workflows/security.yml:codeql-analysis', engine: '2.27.3', engines: Object.freeze(['2.27.3', '2.27.4', '2.27.6']) });
 export const proofLimits = Object.freeze({ requestMs: 10_000, deadlineMs: 290_000, pages: 10, metadata: 1_500_000, zip: 1_000_000, native: 3_000_000, server: 1_500_000, log: 8_000_000 });
 const demand = (condition, message) => { if (!condition) throw new Error(`Source proof: ${message}`); };
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -4640,6 +4640,32 @@ export function nativeZip(bytes) {
 }
 
 const sameRepo = repo => repo?.id === sourcePolicy.repositoryId && repo.full_name === sourcePolicy.repository && repo.private === false && repo.fork === false;
+// upload-artifact logs the digest before FinalizeArtifact and logs its
+// returned ID only after awaiting GitHub. Acknowledgement can cross the
+// server's whole-second boundary even for a subsecond round trip.
+function uploadChronology(entries, markers, phase, window, job, artifact) {
+  const [digestEntry, finalized, completed] = markers;
+  if (digestEntry.at >= window.endExclusive) return false;
+  if (markers.slice(1).every(entry => within(window, entry.at))) return true;
+  // Only the reviewed uploader with a fully witnessed request/response
+  // may use this path. Never extend the producing step, job or artifact.
+  const actions = entries.filter(entry => entry.text.startsWith("Download action repository 'actions/upload-artifact@"));
+  if (actions.length !== 1 || actions[0].text !== "Download action repository 'actions/upload-artifact@v4' (SHA:ea165f8d65b6e75b540449e92b4886f43607fa02)" ||
+      actions[0].at >= phase.start || window.endExclusive - window.start !== 1000 || !within(window, digestEntry.at)) return false;
+  const unique = prefix => {
+    const matches = entries.filter(entry => entry.text.startsWith(prefix));
+    return matches.length === 1 ? matches[0] : undefined;
+  };
+  const blob = unique('Finished uploading artifact content'), request = unique('Finalizing artifact upload'), url = unique('Artifact download URL:');
+  if (blob?.text !== 'Finished uploading artifact content to blob storage!' || request?.text !== 'Finalizing artifact upload' ||
+      url?.text !== `Artifact download URL: https://github.com/${sourcePolicy.repository}/actions/runs/${job.run_id}/artifacts/${artifact.id}` ||
+      unique('SHA256 digest of uploaded artifact zip') !== digestEntry || unique(`Artifact ${artifact.name}.zip successfully finalized`) !== finalized ||
+      unique(`Artifact ${artifact.name} has been successfully uploaded!`) !== completed) return false;
+  const exchange = [blob, digestEntry, request, finalized, completed, url];
+  return exchange.every((entry, index) => within(phase, entry.at) && (!index || entries.indexOf(exchange[index - 1]) < entries.indexOf(entry))) &&
+    within(window, request.at) && url.at >= window.endExclusive && url.at - request.at < 1000;
+}
+
 export function deliveryProducerProof({ run, job, artifact, log, sourceSha }) {
   const chronology = producerChronology({ run, job, artifact }, sourceSha, 'delivery');
   demand(typeof log === 'string' && Buffer.byteLength(log) > 0 && Buffer.byteLength(log) <= proofLimits.log && !log.includes('\u0000'), 'bounded delivery producer log required');
@@ -4655,7 +4681,7 @@ export function deliveryProducerProof({ run, job, artifact, log, sourceSha }) {
   });
   demand(uploadEntries.every((entry, index) => index === 0 || entries.indexOf(uploadEntries[index - 1]) < entries.indexOf(entry)), 'delivery artifact upload markers contradict causal order');
   // The uploader emits the blob digest before awaiting artifact finalization.
-  demand(uploadEntries[0].at < chronology.artifact.endExclusive && uploadEntries.slice(1).every(entry => within(chronology.artifact, entry.at)), 'delivery producer upload ID/digest/size/run/timing mismatch');
+  demand(uploadChronology(entries, uploadEntries, chronology.phases['Run actions/upload-artifact@v4'], chronology.artifact, job, artifact), 'delivery producer upload ID/digest/size/run/timing mismatch');
   return { id: artifact.id, digest: artifact.digest, run: job.run_id, attempt: job.run_attempt, producerJob: job.id, createdAt: artifact.created_at, logSha256: digest(log), custodySha256: digest(canonical(chronology.identity)) };
 }
 // Separate endpoint reads may repeat the same proven immutable authority. They
@@ -5218,17 +5244,36 @@ function nativeInvocation(run, jobWindow) {
   if (Object.hasOwn(invocation, 'startTimeUtc') && Object.hasOwn(invocation, 'endTimeUtc')) demand(Date.parse(invocation.startTimeUtc) <= Date.parse(invocation.endTimeUtc), 'native invocation reversed process interval');
   return invocation;
 }
-export function nativeCoverage(report, log, { jobWindow } = {}) {
+// The 2.27.6 JS job also lists this Python source in language discovery.
+// Its bytes were scanned separately with CodeQL Python security-extended
+// (2.27.4, 2026-12-12). It supplies no JS extraction or coverage credit.
+const reviewedPython = Object.freeze({
+  path: 'scripts/benchmarks/cortex-integrated/runner/source_packing.py',
+  sha256: '4ce0f2a5f7fe0ec8d4cd2f2a9b6e1f96b354591c8528399942d8cc04d36f08b8',
+});
+const pythonDiagnostic = 'cli/expected-extracted-files/python';
+
+export function nativeCoverage(report, log, { jobWindow, pythonSourceSha256 } = {}) {
   const run = runShape(report), invocation = nativeInvocation(run, jobWindow);
   demand(object(run.properties?.codeqlConfigSummary) && run.properties.codeqlConfigSummary.disableDefaultQueries === false && canonical(run.properties.codeqlConfigSummary.queries) === canonical([{ type: 'builtinSuite', uses: 'security-extended' }]), 'native query/config proof required');
   demand(typeof run.properties.jobRunUuid === 'string' && /^[a-f0-9-]{36}$/.test(run.properties.jobRunUuid), 'native UUID required');
   demand(Array.isArray(run.artifacts) && run.artifacts.length > 0, 'native artifact inventory required');
   const expected = { typescript: new Set(), javascript: new Set(), actions: new Set() }, extracted = new Set(); let overlay = 0, cleanup = 0;
+  let separatePython;
   for (const notification of invocation.toolExecutionNotifications) {
     demand(object(notification), 'malformed native execution notification');
     const ref = notification.descriptor, component = ref?.toolComponent === undefined ? run.tool.driver : run.tool.extensions[ref.toolComponent.index];
     demand(object(ref) && Number.isInteger(ref.index) && component?.notifications?.[ref.index]?.id === ref.id && notification.level === 'none', 'unknown/error/invalid native notification');
-    if (ref.id === 'codeql-action/overlay-disabled') { demand(!notification.locations && notification.properties?.attributes?.reason === 'non-default-queries', 'unknown overlay diagnostic'); overlay++; continue; }
+    if (ref.id === 'codeql-action/overlay-disabled') {
+      if (run.tool.driver.semanticVersion === '2.27.6') {
+        demand(component === run.tool.driver && time(notification.timeUtc) && (!jobWindow || within(jobWindow, Date.parse(notification.timeUtc))) && canonical(notification) === canonical({
+          descriptor: { id: 'codeql-action/overlay-disabled', index: ref.index }, message: { text: '' }, level: 'none', timeUtc: notification.timeUtc,
+          properties: { attributes: { reason: 'overall-feature-not-enabled' }, visibility: { statusPage: false, telemetry: true } },
+        }), 'unexpected overlay diagnostic for 2.27.6');
+      } else demand(!notification.locations && notification.properties?.attributes?.reason === 'non-default-queries', 'unknown overlay diagnostic');
+      overlay++;
+      continue;
+    }
     if (ref.id === 'codeql-action/toolcache-bundle-cleanup') {
       // One observed successor advisory is retained verbatim. It supplies no
       // expected/extracted inventory or successful execution authority.
@@ -5242,14 +5287,26 @@ export function nativeCoverage(report, log, { jobWindow } = {}) {
       cleanup++; continue;
     }
     const language = ref.id.startsWith('cli/expected-extracted-files/') ? ref.id.slice('cli/expected-extracted-files/'.length) : undefined;
-    demand(ref.id === 'js/diagnostics/successfully-extracted-files' || Object.hasOwn(expected, language), 'unknown native extraction diagnostic');
+    demand(ref.id === 'js/diagnostics/successfully-extracted-files' || Object.hasOwn(expected, language) || ref.id === pythonDiagnostic, 'unknown native extraction diagnostic');
     demand(Array.isArray(notification.locations) && notification.locations.length === 1, 'complete per-file extraction location required');
     const location = notification.locations[0]?.physicalLocation?.artifactLocation, artifact = run.artifacts[location?.index]?.location;
     demand(Number.isInteger(location?.index) && location.uriBaseId === '%SRCROOT%' && artifact?.uri === location.uri && artifact.uriBaseId === '%SRCROOT%' && artifact.index === location.index, 'native artifact URI/index/base mismatch');
     const path = sourcePath(location.uri);
+    if (ref.id === pythonDiagnostic) {
+      demand(run.tool.driver.semanticVersion === '2.27.6' && !separatePython && component === run.tool.driver &&
+        pythonSourceSha256 === reviewedPython.sha256 && path === reviewedPython.path, 'unreviewed or duplicate Python discovery');
+      const expectedLocation = { uri: reviewedPython.path, uriBaseId: '%SRCROOT%', index: location.index };
+      demand(canonical(run.artifacts[location.index]) === canonical({ location: expectedLocation }) && canonical(notification) === canonical({
+        descriptor: { id: pythonDiagnostic, index: ref.index }, level: 'none', message: { text: '' },
+        properties: { formattedMessage: { text: '' } }, locations: [{ physicalLocation: { artifactLocation: expectedLocation } }],
+      }), 'unexpected Python discovery shape');
+      separatePython = reviewedPython;
+      continue;
+    }
     const collection = language ? expected[language] : extracted;
     demand(!collection.has(path), 'duplicate extraction diagnostic'); collection.add(path);
   }
+  if (separatePython) demand(!extracted.has(separatePython.path), 'Python discovery cannot supply JS extraction');
   demand(overlay === 1 && extracted.size > 0 && Object.values(expected).every(paths => paths.size > 0), 'positive complete extraction proof required even for zero findings');
   for (const paths of Object.values(expected)) for (const path of paths) demand(extracted.has(path), `unextracted expected path ${path}`);
   const coverage = [...log.matchAll(/CodeQL scanned (\d+) out of (\d+) TypeScript files, (\d+) out of (\d+) JavaScript files and (\d+) out of (\d+) GitHub Actions files in this invocation\./g)];
@@ -5259,7 +5316,7 @@ export function nativeCoverage(report, log, { jobWindow } = {}) {
   demand(Array.isArray(run.properties.metricResults) && run.properties.metricResults.length > 0, 'native metrics required');
   for (const metric of run.properties.metricResults) demand(Number.isFinite(metric.value) && metric.value > 0 && metric.ruleId === metric.rule?.id && run.tool.extensions[metric.rule.toolComponent?.index]?.rules[metric.rule.index]?.id === metric.ruleId, 'invalid native metric/catalog reference');
   demand(['js/summary/lines-of-code', 'js/summary/lines-of-user-code'].every(name => run.properties.metricResults.some(metric => metric.ruleId === name)), 'native source metrics missing');
-  return { run, expected: Object.fromEntries(Object.entries(expected).map(([language, paths]) => [language, [...paths].sort()])), extracted: [...extracted].sort() };
+  return { run, ...(separatePython ? { separatePython } : {}), expected: Object.fromEntries(Object.entries(expected).map(([language, paths]) => [language, [...paths].sort()])), extracted: [...extracted].sort() };
 }
 
 export function workflowScope(text) {
@@ -5354,7 +5411,7 @@ export function jobLogProof(log, { sourceSha, job, artifact, native, chronology 
   });
   demand(entries.indexOf(uploadEntries[0]) < entries.indexOf(uploadEntries[1]) && entries.indexOf(uploadEntries[1]) < entries.indexOf(uploadEntries[2]), 'native artifact upload markers contradict causal order');
   // The uploader emits the blob digest before awaiting artifact finalization.
-  demand(!chronology || uploadEntries[0].at < chronology.artifact.endExclusive && uploadEntries.slice(1).every(entry => within(chronology.artifact, entry.at)), 'native upload identity/digest/size contradicts artifact chronology');
+  demand(!chronology || uploadChronology(entries, uploadEntries, timing.phases['Preserve CodeQL results'], chronology.artifact, job, artifact), 'native upload identity/digest/size contradicts artifact chronology');
   // Strip only the transport timestamp prefix; preserve all actual configuration.
   const lines = log.replace(/^\uFEFF/, '').split(/\r?\n/).map(line => line.replace(/^\d{4}-\d\d-\d\dT[\d:.]+Z /, ''));
   const uuid = lines.filter(line => line.startsWith('Job run UUID is '));
@@ -5385,7 +5442,7 @@ export function validateNativeRole(role, sourceSha, { processedExport = true } =
   demand(canonical(unpacked.report) === canonical(report), 'native report must be the complete artifact member');
   let nativeSchema;
   try { nativeSchema = validateSarifSchema(report); } catch (error) { throw new Error(`Source proof: native ${error.message.includes('/invocations/') ? 'invocation' : 'source'} schema: ${error.message}`, { cause: error }); }
-  const coverage = nativeCoverage(report, log, { jobWindow: chronology.window });
+  const coverage = nativeCoverage(report, log, { jobWindow: chronology.window, pythonSourceSha256: role.pythonSourceSha256 });
   const nativeSources = nativeSourceContext(coverage.run, sourceSha, nativeSchema.artifactLocations);
   validateSarifSemantics(report, nativeSchema, { sourceContext: nativeSources });
   validateToolReferences(coverage.run, nativeSchema.references, true);
@@ -5434,6 +5491,8 @@ export function compareNativeProof(current, baseline, comparison) {
   demand(comparison?.status === 'ahead' && comparison.base_commit?.sha === baseline.sourceSha && comparison.merge_base_commit?.sha === baseline.sourceSha && Array.isArray(comparison.files) && comparison.files.length < 300 && Array.isArray(comparison.commits) && comparison.commits.length === comparison.total_commits && comparison.commits.at(-1)?.sha === current.sourceSha, 'complete immediate-baseline source comparison required');
   const changes = new Map(comparison.files.map(file => [file.filename, file]));
   demand(changes.size === comparison.files.length && comparison.files.every(file => safePath(file.filename) && ['added', 'removed', 'modified', 'renamed', 'changed'].includes(file.status)), 'malformed source delta');
+  demand(m.separatePython === b.separatePython, 'Python discovery changed between scans');
+  if (m.separatePython) demand(!comparison.files.some(file => file.filename === reviewedPython.path || file.previous_filename === reviewedPython.path), 'separately reviewed Python source changed');
   const inventory = (mp, bp) => {
     const mpaths = new Set(mp), bpaths = new Set(bp);
     for (const path of mpaths) if (!bpaths.has(path)) demand(['added', 'renamed'].includes(changes.get(path)?.status), `unexplained added coverage ${path}`);
@@ -5443,14 +5502,15 @@ export function compareNativeProof(current, baseline, comparison) {
   inventory(m.extracted, b.extracted);
   demand(resultSubset(m.run.results, b.run.results), 'new/modified/excess duplicate complete native finding');
   demand(resultSubset(m.serverRun.results, b.serverRun.results), 'new/modified/excess duplicate complete server finding');
-  return { sourceSha: current.sourceSha, baselineSha: baseline.sourceSha, nativeResults: m.run.results.length, baselineNativeResults: b.run.results.length, serverResults: m.serverRun.results.length, baselineServerResults: b.serverRun.results.length, serverExports: { current: m.serverExport, baseline: b.serverExport }, memberSha256: m.memberSha256, baselineMemberSha256: b.memberSha256, analysis: current.analysis.id, baselineAnalysis: baseline.analysis.id, nativeRun: current.run.id, baselineNativeRun: baseline.run.id, nativeArtifact: { id: current.artifact.id, digest: current.artifact.digest, job: current.job.id, attempt: current.run.run_attempt }, baselineArtifact: { id: baseline.artifact.id, digest: baseline.artifact.digest, job: baseline.job.id, attempt: baseline.run.run_attempt }, configurationSha256: digest(current.config), jobSha256: digest(ms.job), sharedContextSha256: digest(ms.header), augmentedConfigurationSha256: digest(m.logged.config), expectedInventorySha256: digest(canonical(m.expected)), extractedInventorySha256: digest(canonical(m.extracted)), baselineExpectedInventorySha256: digest(canonical(b.expected)), baselineExtractedInventorySha256: digest(canonical(b.extracted)) };
+  return { ...(m.separatePython ? { separatePython: m.separatePython } : {}), sourceSha: current.sourceSha, baselineSha: baseline.sourceSha, nativeResults: m.run.results.length, baselineNativeResults: b.run.results.length, serverResults: m.serverRun.results.length, baselineServerResults: b.serverRun.results.length, serverExports: { current: m.serverExport, baseline: b.serverExport }, memberSha256: m.memberSha256, baselineMemberSha256: b.memberSha256, analysis: current.analysis.id, baselineAnalysis: baseline.analysis.id, nativeRun: current.run.id, baselineNativeRun: baseline.run.id, nativeArtifact: { id: current.artifact.id, digest: current.artifact.digest, job: current.job.id, attempt: current.run.run_attempt }, baselineArtifact: { id: baseline.artifact.id, digest: baseline.artifact.digest, job: baseline.job.id, attempt: baseline.run.run_attempt }, configurationSha256: digest(current.config), jobSha256: digest(ms.job), sharedContextSha256: digest(ms.header), augmentedConfigurationSha256: digest(m.logged.config), expectedInventorySha256: digest(canonical(m.expected)), extractedInventorySha256: digest(canonical(m.extracted)), baselineExpectedInventorySha256: digest(canonical(b.expected)), baselineExtractedInventorySha256: digest(canonical(b.extracted)) };
 }
 
-async function sourceFile(request, base, path, sourceSha) {
+async function sourceFile(request, base, path, sourceSha, { raw = false } = {}) {
   const { data } = await request(`${base}/contents/${path}?ref=${sourceSha}`);
   demand(data?.type === 'file' && data.encoding === 'base64' && typeof data.content === 'string' && data.path === path && sha(data.sha), 'immutable source file missing');
   const bytes = Buffer.from(data.content.replace(/\n/g, ''), 'base64');
   demand(bytes.length === data.size && bytes.length > 0 && bytes.length <= proofLimits.metadata && createHash('sha1').update(Buffer.from(`blob ${bytes.length}\0`)).update(bytes).digest('hex') === data.sha, 'immutable source blob mismatch');
+  if (raw) return bytes;
   return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
 }
 const prIdentity = pr => {
@@ -5535,6 +5595,10 @@ async function readNative(request, base, sourceSha, selection, context) {
   const report = nativeZip(zip).report;
   demand(Buffer.isBuffer(server.raw) && server.bodySha256 === digest(server.raw) && server.bodyBytes === server.raw.length, 'authenticated complete server response body identity required');
   const role = { sourceSha, run, job, artifact, analysis, processing, server: server.data, serverBytes: server.raw, report, zip, log, workflow, config, setup };
+  if (report.runs?.[0]?.invocations?.[0]?.toolExecutionNotifications?.some(note => note?.descriptor?.id === pythonDiagnostic)) {
+    // Use the fixed review path at each immutable commit, never a SARIF URL.
+    role.pythonSourceSha256 = digest(await sourceFile(request, base, reviewedPython.path, sourceSha, { raw: true }));
+  }
   validateNativeRole(role, sourceSha);
   return role;
 }
