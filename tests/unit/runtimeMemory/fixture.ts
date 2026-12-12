@@ -36,12 +36,14 @@ export class MemoryTestDb {
       for (const key of keys) { const av = field(a, key); const bv = field(b, key); if (av !== bv) return (av as number | string) < (bv as number | string) ? -1 : 1; } return 0;
     }); return descending ? rows.reverse() : rows; };
     const builder = {
-      withIndex: (name: string, callback: (q: { eq(key: string, value: unknown): unknown; gt(key: string, value: string | number): unknown }) => unknown) => {
+      withIndex: (name: string, callback: (q: { eq(key: string, value: unknown): unknown; gt(key: string, value: string | number): unknown; lt(key: string, value: string | number): unknown }) => unknown) => {
         indexName=name;
         const q = { eq: (key: string, value: unknown) => { filters.push(row => field(row, key) === value); return q; },
-          gt: (key: string, value: string | number) => { filters.push(row => (field(row, key) as typeof value) > value); return q; } };
+          gt: (key: string, value: string | number) => { filters.push(row => (field(row, key) as typeof value) > value); return q; },
+          lt: (key: string, value: string | number) => { filters.push(row => (field(row, key) as typeof value) < value); return q; } };
         keys = table === "runtimeMemoryFactEntities" || name === "by_runtime_source_fact" ? ["factId"] : table === "runtimeGraphDependencies" && name === "by_upstream" ? ["dependentSourceId"]
-          : table === "runtimeGraphSources" ? name === "by_tenant_source" ? ["memorySpaceId"] : ["tenantId", "memorySpaceId", "sourceId"] : [];
+          : table === "runtimeGraphSources" ? name === "by_tenant_source" ? ["memorySpaceId"] : ["tenantId", "memorySpaceId", "sourceId"]
+          : name === "by_conversation_position" ? ["order", "stepOrder"] : [];
         callback(q); return builder;
       },
       withSearchIndex:(name:string,callback:(q:{search(key:string,value:string):unknown;eq(key:string,value:unknown):unknown})=>unknown)=>{

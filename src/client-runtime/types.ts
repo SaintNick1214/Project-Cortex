@@ -1,3 +1,5 @@
+import type { RecallRerankOption, RecallRerankTrace } from "../domain/recall-reranking.js";
+import type { RecallSourceTrace, RecallSourceWindow } from "../domain/source-first-recall.js";
 /** Browser-only v1 contracts. Selectors are verified by the backend, never authority. */
 import type { MemoryEffortRequest, MemoryEffortTrace } from "../domain/memory-effort.js";
 export type { MemoryEffort, MemoryEffortRequest, MemoryEffortTrace, MemoryEffortPolicyV1, EffectiveMemoryEffortPolicy, MemoryEffortStopReason } from "../domain/memory-effort.js";
@@ -68,9 +70,22 @@ export interface RuntimeRecallItem {
   retrieval?: { depth: number; path: string[] };
   tenantId?: string; userId?: string;
   graphContext?: { connectedEntities: string[]; relationshipPath?: string };
+  sourceWindow?: RecallSourceWindow;
 }
-export interface RuntimeRecallRequest { text: string; requestId: string; limit?: number; memory?: MemoryEffortRequest }
-export interface RuntimeRecallResult { items: RuntimeRecallItem[]; context: string; profileId: string; deliveryExpiresAt?: number; memoryEffort?: MemoryEffortTrace }
+export interface RuntimeRecallRequest {
+  text: string; requestId: string; limit?: number; memory?: MemoryEffortRequest;
+  /** Opt into the host's recall reranker for this request. */
+  rerank?: RecallRerankOption;
+  /** Follow matched facts and vector hits to original turns before reranking. */
+  sourceFirst?: boolean;
+}
+export interface RuntimeRecallResult {
+  items: RuntimeRecallItem[]; context: string; profileId: string; deliveryExpiresAt?: number;
+  /** Backend discovery trace describes the candidate slate when reranking is on. */
+  memoryEffort?: MemoryEffortTrace;
+  rerank?: RecallRerankTrace;
+  sourceRecall?: RecallSourceTrace;
+}
 /** Capture supplied text once; indexing runs asynchronously under backend policy. */
 export interface RuntimeRememberInput {
   conversationId: string; requestId: string; userMessage: string; agentResponse: string;

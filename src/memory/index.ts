@@ -144,6 +144,10 @@ import {
   enrichWithConversations,
   type GraphExpansionConfig,
 } from "./recall";
+import { formatForLLM } from "./recall/resultProcessor.js";
+import { CortexRuntimeError } from "../client-runtime/validation.js";
+import { recallEvidenceTimestamp, recallRerankPlan, rerankRecallCandidates } from "../domain/recall-reranking.js";
+import type { RecallReranker, RecallRerankTrace } from "../domain/recall-reranking.js";
 import { resolveRecallLimits, resolveEmbeddingModel } from "../config";
 import type { ResilienceLayer } from "../resilience";
 
@@ -173,6 +177,7 @@ export interface MemoryAPIDependencies {
   /** Auth context for tenant isolation */
   authContext?: AuthContext;
   graphSyncPolicy?: GraphSyncPolicy;
+  recallReranker?: RecallReranker;
 }
 
 export class MemoryAPI {
@@ -181,6 +186,7 @@ export class MemoryAPI {
   private readonly vector: VectorAPI;
   private readonly facts: FactsAPI;
   private readonly graphAdapter?: GraphAdapter;
+  private readonly recallReranker?: RecallReranker;
   private readonly resilience?: ResilienceLayer;
 
   // Dependencies for orchestration
@@ -212,6 +218,7 @@ export class MemoryAPI {
   ) {
     this.client = client;
     this.graphAdapter = graphAdapter;
+    this.recallReranker = dependencies?.recallReranker;
     this.resilience = resilience;
 
     // Store orchestration dependencies
@@ -2856,6 +2863,11 @@ export class MemoryAPI {
 
     // Resolve limits from defaults + env vars + per-call overrides
     const limits = resolveRecallLimits(params.limits, params.limit);
+    const rerankPlan = recallRerankPlan(params.rerank, params.limits?.total ?? params.limit);
+    if (rerankPlan && !this.recallReranker) throw new Error("Recall reranking requires a configured recallReranker");
+    // Explicit per-source limits still constrain the candidate slate.
+    const vectorLimit = rerankPlan && params.limits?.memories === undefined && limits.memories > 0
+      ? Math.max(limits.memories, rerankPlan.candidateLimit) : limits.memories;
 
     // Check if graph expansion should be enabled based on limits
     const graphExpansionEnabled =
@@ -2930,7 +2942,7 @@ export class MemoryAPI {
             userId: params.userId,
             tags: params.tags,
             minImportance: params.minImportance,
-            limit: limits.memories, // Use configured per-source limit
+            limit: vectorLimit,
             minScore: 0.3, // Reasonable threshold
           })
         : Promise.resolve([]),
@@ -3117,13 +3129,33 @@ export class MemoryAPI {
       graphExpandedFacts,
       discoveredEntities,
       {
-        limit: limits.total, // Use aggregate limit from resolved limits
-        formatForLLM: formatForLLMFlag,
+        limit: rerankPlan?.candidateLimit ?? limits.total,
+        formatForLLM: !rerankPlan && formatForLLMFlag,
       },
     );
     let items = processedResults.items;
     const sourceBreakdown = processedResults.sources;
-    const context = processedResults.context;
+    let context = processedResults.context;
+    let rerank: RecallRerankTrace | undefined;
+    // An app-side provider await must not extend a grant returned by vector hydration.
+    const checkRerankDelivery = () => {
+      for (const row of [...vectorMemories, ...graphExpandedMemories] as Array<MemoryEntry & { deliveryExpiresAt?: number }>) {
+        if (row.deliveryExpiresAt !== undefined && (!Number.isFinite(row.deliveryExpiresAt) || Date.now() >= row.deliveryExpiresAt)) {
+          throw new CortexRuntimeError("AUTHORITY_EXPIRED", "uncertain");
+        }
+      }
+    };
+    if (rerankPlan && this.recallReranker) {
+      checkRerankDelivery();
+      const ranked = await rerankRecallCandidates(items, params.query, rerankPlan, this.recallReranker, item => ({
+        text: item.content,
+        role: item.memory?.messageRole,
+        timestamp: recallEvidenceTimestamp(item.fact?.validFrom ?? item.fact?.createdAt ?? item.memory?.createdAt),
+      }), new Date(startTime).toISOString());
+      items = ranked.items;
+      rerank = ranked.trace;
+      context = formatForLLMFlag ? formatForLLM(items) : undefined;
+    }
 
     // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
     // STEP 5: CONVERSATION ENRICHMENT (if enabled)
@@ -3177,6 +3209,8 @@ export class MemoryAPI {
       this.notifyLayerUpdate(observer, event);
     }
 
+    if (rerankPlan) checkRerankDelivery();
+
     // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
     // STEP 6: BUILD RESULT
     // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
@@ -3211,6 +3245,7 @@ export class MemoryAPI {
       queryTimeMs,
       graphExpansionApplied:
         graphExpansionEnabled && discoveredEntities.length > 0,
+      ...(rerank ? { rerank } : {}),
     };
   }
 

@@ -2,7 +2,7 @@ import { createSha256 } from "../src/common/crypto";
 /** Current Convex evidence adjacency; projection rows are candidates, never authority. */
 import type { DatabaseWriter, QueryCtx } from "./_generated/server";
 import type { DerivedFact, SourceContent } from "../src/domain/contracts";
-import type { MemoryEvidenceNode, MemoryEvidencePage } from "../src/domain/memory-traversal";
+import type { EvidenceTraversalProfile, MemoryEvidenceNode, MemoryEvidencePage } from "../src/domain/memory-traversal";
 import type { EffectiveMemoryEffortPolicy } from "../src/domain/memory-effort";
 import { traverseMemoryEvidence } from "../src/domain/memory-traversal";
 import { factToRecallItem } from "../src/domain/recall";
@@ -39,9 +39,13 @@ export function sourceEvidenceNode(source:SourceContent,score=.65):MemoryEvidenc
   return { key:`source:${createSha256().update(JSON.stringify([source.tenantId,source.memorySpaceId,source.lineage.sourceId,source.lineage.sourceEventId,source.lineage.sourceRevision])).digestHex()}`,
     lineage:source.lineage,item:{type:"memory",id:source.lineage.sourceId,content:source.content,score,source:"graph-expanded"} };
 }
+export interface RecallTraversalProfile {
+  offeredVectors:number; offeredFacts:number; admittedVectors:number; admittedFacts:number;
+  admittedUniqueKeys:number; traversal:EvidenceTraversalProfile;
+}
 export async function traverseConvexMemory(ctx:QueryCtx, repository:ConvexMemoryRepository, seeds:MemoryEvidenceNode[], policy:EffectiveMemoryEffortPolicy,
   bindings:MemoryDeliveryBindings, eligible?:(node:MemoryEvidenceNode)=>Promise<boolean>, inspectFact?:(fact:DerivedFact)=>void, literalQuery?:string, retrievalStartedAt?:number,
-  workClock=createMemoryRetrievalWorkClock()) {
+  workClock=createMemoryRetrievalWorkClock(), options?:{retainSeedsOnWork?:true;profile?(value:RecallTraversalProfile):void}) {
   // Transaction Date.now is the authority/expiry clock and remains untouched.
   // Only elapsed work uses performance: it advances in mutations but is fixed
   // in queries, where candidate/work limits still bound an in-flight read.
@@ -80,7 +84,15 @@ export async function traverseConvexMemory(ctx:QueryCtx, repository:ConvexMemory
     return true;
   }
   const accepted:MemoryEvidenceNode[]=[];for(const node of seeds.slice(0,Math.max(1,Math.floor(policy.maxWork/4)))){if(expired())break;if(await bind(node))accepted.push(node);}
-  const result=await traverseMemoryEvidence({seeds:accepted,policy,now,...(policy.evidenceRankingVersion===1?{retainValidatedSeedPrefixOnDeadline:true as const}:{}),...(startedAt===undefined?{}:{startedAt}),expand:async(node,cursor,limit):Promise<MemoryEvidencePage>=>{
+  const profile=options?.profile? (traversal:EvidenceTraversalProfile)=>{
+    const offeredVectors=seeds.filter(node=>node.item.type==="memory").length;
+    const admittedVectors=accepted.filter(node=>node.item.type==="memory").length;
+    options.profile!({offeredVectors,offeredFacts:seeds.length-offeredVectors,admittedVectors,
+      admittedFacts:accepted.length-admittedVectors,admittedUniqueKeys:new Set(accepted.map(node=>node.key)).size,traversal});
+  }:undefined;
+  const result=await traverseMemoryEvidence({seeds:accepted,policy,now,...(policy.evidenceRankingVersion===1?{retainValidatedSeedPrefixOnDeadline:true as const}:{}),
+    ...(options?.retainSeedsOnWork?{retainValidatedSeedPrefixOnWork:true}:{}),...(profile?{profile}:{}),
+    ...(startedAt===undefined?{}:{startedAt}),expand:async(node,cursor,limit):Promise<MemoryEvidencePage>=>{
     await repository.recheckAuthority();
     const edges:MemoryEvidencePage["edges"]=[];const unavailableStages:string[]=[];
     if(expired())return {edges,cursor:null,work:1};

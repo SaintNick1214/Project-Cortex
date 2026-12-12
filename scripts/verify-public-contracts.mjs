@@ -24,6 +24,7 @@ try {
   const graphEntry = join(destination, 'dist/graph-runtime/index.js');
   for (const runtime of [await import(pathToFileURL(runtimeEntry)), requirePacked('@cortexmemory/sdk/runtime')]) {
     assert.equal(typeof runtime.CortexRuntimeClient, 'function');
+    assert.equal(runtime.createOpenAIDecisionsReranker, undefined);
     assert.equal(typeof runtime.CortexRuntimeClient.prototype.remember, 'function');
     assert.equal(typeof runtime.CortexRuntimeClient.prototype.rememberStatus, 'function');
     assert.equal(typeof runtime.CortexRuntimeClient.prototype.submitAndStart, 'function');
@@ -56,6 +57,7 @@ try {
   }
   for (const sdk of [esm,cjs]) {
     assert.equal(typeof sdk.Cortex, 'function');
+    assert.equal(typeof sdk.createOpenAIDecisionsReranker, 'function');
     assert.equal(typeof sdk.getPresetForPlan, 'function');
     assert.equal(typeof sdk.MemoryValidationError, 'function');
     assert.deepEqual(sdk.normalizeMemoryEffortRequest({effort:'high',maxEntries:2}), {effort:'high',maxEntries:2});
@@ -66,10 +68,11 @@ try {
     }
   }
   writeFileSync(join(temporary, 'consumer.mts'), `
-    import {Cortex, MemoryValidationError, getPresetForPlan} from '@cortexmemory/sdk';
+    import {Cortex, MemoryValidationError, getPresetForPlan, createOpenAIDecisionsReranker} from '@cortexmemory/sdk';
     import {CortexRuntimeClient, type TextSubmitV1, type RuntimeObservation, type RuntimeAdmissionResult, type RuntimeLatencyEvent, type RuntimeRememberInput, type RuntimeRememberResult, type MemoryEffortRequest, type MemoryEffortTrace, type RuntimeRecallRequest} from '@cortexmemory/sdk/runtime';
     import {CortexGraphWorker, type CortexGraphWorkerOptions} from '@cortexmemory/sdk/runtime/graph';
-    const cortex = new Cortex({convexUrl:'https://example.convex.cloud'});
+    const reranker = createOpenAIDecisionsReranker({apiKey:'host-key'});
+    const cortex = new Cortex({convexUrl:'https://example.convex.cloud', recallReranker: reranker});
     const preset = getPresetForPlan('free');
     const error = new MemoryValidationError('example', 'EXAMPLE');
     async function verify(dynamic: boolean) {
@@ -97,9 +100,9 @@ try {
       combined.handle.runId; combined.run.attemptNumber; combined.start.state;
       const trace: MemoryEffortTrace | undefined = combined.run.memoryEffort;
       trace?.effectiveEffort; trace?.stopReasons; trace?.maxDepth;
-      const recallRequest: RuntimeRecallRequest = {text:'facts',requestId:'effort-recall',memory};
+      const recallRequest: RuntimeRecallRequest = {text:'facts',requestId:'effort-recall',memory,rerank:{candidateLimit:50}};
       const recall = await client.recall(recallRequest);
-      recall.memoryEffort?.entriesByKind; recall.items[0]?.retrieval?.path;
+      recall.memoryEffort?.entriesByKind; recall.items[0]?.retrieval?.path; recall.rerank?.status;
       const definition = await client.getDefinition('agent',1);
       definition.inputSelectionVersion; definition.memoryEffortPolicyVersion;
       const handle = await client.submit(request);

@@ -1,3 +1,4 @@
+import type { RecallRerankOption, RecallRerankTrace } from "../domain/recall-reranking.js";
 import type { RuntimeAssetVersion } from "../domain/assets";
 /**
  * Cortex SDK - TypeScript Types
@@ -2880,6 +2881,9 @@ export interface RecallParams {
   // OPTIONAL - All have sensible defaults for AI chatbot use cases
   // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
+  /** Opt into the host-configured recall reranker. Defaults to off. */
+  rerank?: RecallRerankOption;
+
   /** Pre-computed embedding for semantic search (recommended for best results) */
   embedding?: number[];
 
@@ -3061,6 +3065,8 @@ export interface RecallSourceBreakdown {
  * with LLM-ready context formatting.
  */
 export interface RecallResult {
+  /** Final selection diagnostics for an opted-in reranker. */
+  rerank?: RecallRerankTrace;
   /** Server-owned discovery/fitting outcome; hosted latency targets are separate. */
   memoryEffort?: import("../domain/memory-effort.js").MemoryEffortTrace;
   /** Unified results (merged, deduped, ranked) */

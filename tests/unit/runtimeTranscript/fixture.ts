@@ -154,15 +154,17 @@ export class TranscriptDb {
 export async function invoke<T = unknown>(registration: unknown, ctx: MutationCtx, args: unknown): Promise<T> {
   return await (registration as { _handler(ctx: MutationCtx, args: unknown): Promise<T> })._handler(ctx, args);
 }
-export async function transcriptFixture(options: { maxContextTokens?: number } = {}) {
+export async function transcriptFixture(options: { maxContextTokens?: number; benchmarkScope?: string } = {}) {
   const db = new TranscriptDb();
+  const tenantId = options.benchmarkScope ? "windows-lme-" + options.benchmarkScope : "tenant-a";
+  const memorySpaceId = options.benchmarkScope ? "memory-" + options.benchmarkScope : "space-a";
   const principal = db.seed("runtimeAuthPrincipals", { issuer: "https://host.test", subject: "user-a", metadataUserId: "user-a", actorKind: "user", version: 1 });
-  const membership = db.seed("runtimeAuthMemberships", { principalId: principal._id, tenantId: "tenant-a", version: 1 });
-  db.seed("runtimeAuthScopes", { tenantId: "tenant-a", epoch: 1 }); db.seed("runtimeAuthScopes", { tenantId: "tenant-a", memorySpaceId: "space-a", epoch: 1 });
-  const grant = db.seed("runtimeAuthGrants", { principalId: principal._id, membershipId: membership._id, tenantId: "tenant-a", memorySpaceId: "space-a",
+  const membership = db.seed("runtimeAuthMemberships", { principalId: principal._id, tenantId, version: 1 });
+  db.seed("runtimeAuthScopes", { tenantId, epoch: 1 }); db.seed("runtimeAuthScopes", { tenantId, memorySpaceId, epoch: 1 });
+  const grant = db.seed("runtimeAuthGrants", { principalId: principal._id, membershipId: membership._id, tenantId, memorySpaceId,
     tenantEpoch: 1, memorySpaceEpoch: 1, capabilities: ["read", "write", "run", "admin"], resourceAccess: "own", version: 1 });
   const reference = { principalId: principal._id, principalVersion: 1, membershipId: membership._id, membershipVersion: 1, grantId: grant._id, grantVersion: 1,
-    tenantId: "tenant-a", tenantEpoch: 1, memorySpaceId: "space-a", memorySpaceEpoch: 1 };
+    tenantId, tenantEpoch: 1, memorySpaceId, memorySpaceEpoch: 1 };
   const native = { threads: new Map<string, Record<string, unknown>>(), messages: new Map<string, Record<string, unknown>>(), sequence: 0 };
   const effects = { saves: 0, edits: 0, deletes: 0, budgets: 0 };
   const scheduled: { name: string; args: unknown }[] = [];
@@ -223,7 +225,7 @@ export async function transcriptFixture(options: { maxContextTokens?: number } =
   const definitionInput = { instructions: { text: "HIDDEN instructions PROVIDER_SECRET", promptVersion: "prompt-1" }, tools: [],
     context: { handlerId: "cortex.transcript", handlerVersion: 1, registryHash: await definitions.executableRegistryHash(), memoryMode: "indexed-plus-pending", requiredStages: [], maxContextTokens: options.maxContextTokens ?? 160_000 },
     policies: [{ policyId: "agent-default", version: 1, rules: { limits: { toolSteps: 0 } } }] };
-  const published = await call<{ agentId: string; version: number; definitionHash: string }>(definitions.publishVersion, { memorySpaceId: "space-a", clientMutationId: "publish-1", expectedPreviousVersion: 0, definitionInput });
+  const published = await call<{ agentId: string; version: number; definitionHash: string }>(definitions.publishVersion, { memorySpaceId, clientMutationId: "publish-1", expectedPreviousVersion: 0, definitionInput });
   const request = (key = "input-1", conversationId?: string) => ({ version: 1 as const, agentId: published.agentId, agentVersion: published.version, clientRequestId: key,
     ...(conversationId === undefined ? {} : { conversationId }), parts: [{ type: "text" as const, text: "Hello " }, { type: "text" as const, text: "world!" }] });
   const run = async (key = "input-1", conversationId?: string) => await call<ReturnType<typeof runs.publicRun>>(runs.submit, { request: request(key, conversationId) });

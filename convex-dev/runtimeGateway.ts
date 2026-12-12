@@ -75,6 +75,29 @@ export interface GatewayComposition { ledger: GatewayLedgerPort; terminalSink: D
 export class GatewayDispatchError extends Error {
   constructor(readonly code: string) { super("Governed model call did not complete for delivery."); this.name = "GatewayDispatchError"; }
 }
+// Out-of-band diagnostic only. Never treat an HTTP status as proof of rejection,
+// absence of cost, or permission to retry. Do not retain provider text or headers.
+const interruptions = new WeakMap<GatewayDispatchError, string>();
+function interruptedCall(cause: unknown): never {
+  const failure = new GatewayDispatchError("MODEL_INTERRUPTED");
+  let observation = "NO_STATUS";
+  try {
+    if (cause instanceof GatewayDispatchError && cause.code === "MODEL_INTERRUPTED") observation = "OBSERVATION_TIMEOUT";
+    else if (cause instanceof Error) {
+      const status = Object.getOwnPropertyDescriptor(cause, "statusCode")?.value;
+      const name = Object.getOwnPropertyDescriptor(cause, "name")?.value;
+      if (name === "AI_APICallError" && Number.isInteger(status) && status >= 400 && status <= 599)
+        observation = "HTTP_" + status;
+      else if (name === "AbortError") observation = "ABORT";
+    }
+  } catch { /* A malformed exception must never escape or affect accounting. */ }
+  interruptions.set(failure, observation);
+  throw failure;
+}
+export function diagnosticForInterruption(error: unknown): string | undefined {
+  return error instanceof GatewayDispatchError ? interruptions.get(error) : undefined;
+}
+
 export interface GatewayLifecycle {
   readonly signal: AbortSignal;
   /** Already-issued noncancelable RPCs remain owned/observed; late results never enable delivery.
@@ -977,7 +1000,7 @@ export function governGatewayLanguageModel(model: LanguageModelV4, composition: 
       let result: Awaited<ReturnType<LanguageModelV4["doGenerate"]>>;
       state.startLifetime(request.timeoutMs);
       const nativeStarted = Date.now(); traceGateway(binding, "gateway.native.generate.begin");
-      try { result = await state.observe("native", doGenerate); } catch { state.endLifetime(); return fail("MODEL_INTERRUPTED"); }
+      try { result = await state.observe("native", doGenerate); } catch (cause) { state.endLifetime(); return interruptedCall(cause); }
       traceGateway(binding, "gateway.native.generate.ready", { durationMs: Date.now() - nativeStarted });
       try {
       const raw = providerJSON(result.response?.body); const choices = raw?.choices;
@@ -1229,7 +1252,7 @@ export function governGatewayEmbeddingModel(model: EmbeddingModelV4, composition
       if (canonicalModelJson(params.values) !== canonicalModelJson(admitted.texts)) fail("ADMITTED_REQUEST_MISMATCH");
       let result: EmbeddingModelV4Result; state.startLifetime(request.timeoutMs);
       const nativeStarted = Date.now(); traceGateway(binding, "gateway.native.embed.begin");
-      try { result = await state.observe("native", doEmbed); } catch { state.endLifetime(); return fail("MODEL_INTERRUPTED"); }
+      try { result = await state.observe("native", doEmbed); } catch (cause) { state.endLifetime(); return interruptedCall(cause); }
       traceGateway(binding, "gateway.native.embed.ready", { durationMs: Date.now() - nativeStarted });
       try {
       const raw = providerJSON(result.response?.body);

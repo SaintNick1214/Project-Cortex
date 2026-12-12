@@ -1,3 +1,4 @@
+import { beliefSlot } from "../src/domain/belief-plan";
 import { deliveryExpiresAt } from "./runtimeDelivery";
 /** Scoped Convex adapters. Every sensitive operation reloads the persisted grant. */
 import { ConvexError } from "convex/values";
@@ -96,6 +97,20 @@ export function vectorOwnerScopeKey(tenantId: string, memorySpaceId: string, pro
 }
 
 /** Query/mutation adapter. Only a real mutation ctx can write. */
+/** Read-only work within a single native snapshot. Settle each page before
+ * propagating the first error in original search order. Never cache a verdict. */
+export async function readFactPages<T, R>(items: readonly T[], read: (item: T) => Promise<R>): Promise<R[]> {
+  const values: R[] = [];
+  for (let start = 0; start < items.length; start += 8) {
+    const results = await Promise.allSettled(items.slice(start, start + 8).map(async item => read(item)));
+    for (const result of results) {
+      if (result.status === "rejected") throw result.reason;
+      values.push(result.value);
+    }
+  }
+  return values;
+}
+
 export class ConvexMemoryRepository {
   readonly scope: TrustedMemoryScope;
   constructor(private readonly ctx: Pick<QueryCtx, "db"> & Partial<Pick<QueryCtx, "runQuery">> & Partial<Pick<MutationCtx, "scheduler">>, private readonly reference: RuntimeAuthorityReference,
@@ -170,7 +185,7 @@ export class ConvexMemoryRepository {
     }
     if (incompatible) memoryError("PROFILE_NOT_READY", "Current sources have no compatible vector generation for the selected profile");
   }
-  async commitDerived(input: DerivedCommit): Promise<{ receiptId: string; created: boolean }> {
+  async commitDerived(input: DerivedCommit, beliefVersionSteps?: ReadonlyMap<string, number>): Promise<{ receiptId: string; created: boolean }> {
     const db = this.writeDb();
     const source = await this.getSource(input.source.sourceId);
     if (!source || !sameReference(source.lineage, input.source) || !sameReference(source.lineage, input.identity)) {
@@ -235,8 +250,12 @@ export class ConvexMemoryRepository {
           memorySpaceId: existing.memorySpaceId, ownerPrincipalId: existing.ownerPrincipalId });
       }
       const expected = input.expectedFactVersions?.[fact.factId];
+      // Only the native belief commit can supply steps from its revalidated
+      // ordered plan. Ordinary derived commits still advance one version.
+      const steps = beliefVersionSteps?.get(fact.factId) ?? 1;
       if (expected === undefined || !Number.isSafeInteger(expected) || expected < 0
-        || expected !== (existing?.version ?? 0) || fact.version !== expected + 1) memoryError("FACT_VERSION_CONFLICT", "Fact commit must compare the current version");
+        || !Number.isSafeInteger(steps) || steps < 1
+        || expected !== (existing?.version ?? 0) || fact.version !== expected + steps) memoryError("FACT_VERSION_CONFLICT", "Fact commit must compare the current version");
       factRows.set(fact.factId, existing);
     }
     // Complete all validation before writes; Convex additionally rolls back the whole mutation.
@@ -320,6 +339,23 @@ export class ConvexMemoryRepository {
     for (const row of rows) { const fact = await this.currentFact(row, authority); if (fact) facts.push(fact); if (facts.length === query.limit) break; }
     return facts;
   }
+  /** Read the exact owner and normalized slots consumed by the belief planner. */
+  async listBeliefSlotFacts(ownerPrincipalId: string, slots: ReadonlySet<string>): Promise<DerivedFact[]> {
+    if (!slots.size) return [];
+    const authority = await this.authority(undefined, "read");
+    const rows = await this.ctx.db.query("facts").withIndex("by_tenant_space", q =>
+      q.eq("tenantId", this.scope.tenantId).eq("memorySpaceId", this.scope.memorySpaceId))
+      .filter(q => q.eq(q.field("ownerPrincipalId"), ownerPrincipalId)).take(1025);
+    if (rows.length > 1024) memoryError("QUERY_TOO_BROAD", "Belief slot scope exceeds the bounded native scan");
+    const facts: DerivedFact[] = [];
+    for (const row of rows) {
+      if (!slots.has(beliefSlot(row))) continue;
+      const fact = await this.currentFact(row, authority);
+      if (fact) facts.push(fact);
+      if (facts.length === 100) break;
+    }
+    return facts;
+  }
   async currentFact(row: Doc<"facts">, authority?: RuntimeAuthority): Promise<DerivedFact | null> {
     authority ??= await this.authority(undefined,"read");
     const reader = createAuthorityReader(this.ctx);
@@ -340,12 +376,16 @@ export class ConvexMemoryRepository {
       const sourceType = record.sourceType;
       return { ...record, sourceType, lineage, ownerPrincipalId, extractionPolicyVersion };
   }
-  async searchFactCandidates(text: string, limit: number): Promise<{facts:DerivedFact[];candidateWorkBound:boolean}> {
+  async searchFactCandidates(text: string, limit: number, paged = false): Promise<{facts:DerivedFact[];candidateWorkBound:boolean}> {
     boundedLimit(limit); const authority = await this.authority(undefined,"read");
     const rows = await this.ctx.db.query("facts").withSearchIndex("by_content",q => {
       const indexed = q.search("fact",text.slice(0,1024)).eq("tenantId",this.scope.tenantId).eq("memorySpaceId",this.scope.memorySpaceId);
       return authority.resourceAccess === "own" ? indexed.eq("ownerPrincipalId",authority.principalId) : indexed;
     }).take(limit);
+    if (paged) {
+      const results = await readFactPages(rows, row => this.currentFact(row, authority));
+      return { facts: results.filter((fact): fact is DerivedFact => fact !== null), candidateWorkBound: rows.length === limit };
+    }
     const facts: DerivedFact[]=[]; for(const row of rows) {const fact=await this.currentFact(row,authority);if(fact)facts.push(fact);} return {facts,candidateWorkBound:rows.length===limit};
   }
   async searchFacts(text:string,limit:number):Promise<DerivedFact[]>{return (await this.searchFactCandidates(text,limit)).facts;}
@@ -451,7 +491,8 @@ function stripVector(row: Doc<"runtimeMemoryVectors">): DerivedVector {
 export function captureRecallSource(target: MemoryDeliveryBindings, source: SourceContent, permission: "canViewFacts" | "canViewMemories") {
     const next = { sourceId: source.lineage.sourceId, sourceEventId: source.lineage.sourceEventId,
       sourceRevision: source.lineage.sourceRevision, contentHash: source.contentHash, ownerPrincipalId: source.ownerPrincipalId, permission };
-    if (!target.sources.some(value => canonicalMemoryValue(value) === canonicalMemoryValue(next))) target.sources.push(next);
+    if (!target.sources.some(value => value.sourceId === next.sourceId && value.permission === next.permission
+      && canonicalMemoryValue(value) === canonicalMemoryValue(next))) target.sources.push(next);
 }
 export async function captureRecallFact(target: MemoryDeliveryBindings, fact: DerivedFact, source: SourceContent | null) {
   if (!source || !sameReference(source.lineage, fact.lineage) || canonicalMemoryValue(source.lineage) !== canonicalMemoryValue(fact.lineage)

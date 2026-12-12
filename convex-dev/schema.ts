@@ -37,6 +37,7 @@ import { runtimePolicyTables } from "./runtimePolicySchema";
 import { runtimeTranscriptTables } from "./runtimeTranscriptSchema";
 import { runtimeAgentTables } from "./runtimeAgentSchema";
 import { runtimeIngestionTables } from "./runtimeIngestionSchema";
+import { runtimeFactAssertionTables } from "./runtimeFactAssertionSchema";
 import { runtimeGraphTables } from "./runtimeGraphSchema";
 import { graphJobFields, graphReceiptValidator } from "./lib/graphSync";
 import {
@@ -55,6 +56,7 @@ export default defineSchema({
   ...runtimeTranscriptTables,
   ...runtimeAgentTables,
   ...runtimeIngestionTables,
+  ...runtimeFactAssertionTables,
   ...runtimeGraphTables,
   // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
   // Layer 1a: Conversations (ACID, Immutable)

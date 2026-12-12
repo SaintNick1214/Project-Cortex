@@ -4,6 +4,7 @@ import type { AuthTokenFetcher } from "convex/browser";
 import { CortexRuntimeClient, CortexRuntimeError, runtimeMemoryEffortTrace } from "../../../src/client-runtime/index";
 import { emptyMemoryEffortTrace, resolveMemoryEffortPolicy } from "../../../src/domain/memory-effort";
 import type { RuntimeClientPort, RuntimeLatencyEvent, RuntimeObservation, RuntimeRecallResult, RuntimeRecallItem, RuntimeRun, RuntimeRunHandle, RuntimeSession } from "../../../src/client-runtime/index";
+import { mergeSourceRecallWindows } from "../../../src/domain/source-first-recall";
 
 const verified: RuntimeSession = { version: 1, tenantId: "tenant", memorySpaceId: "space", principalId: "owner", userId: "user" };
 const value: RuntimeRun = { version: 1, runId: "run", conversationId: "conversation", agentId: "agent", agentVersion: 1,
@@ -656,4 +657,73 @@ describe("Max recall transport deadline",()=>{
    await tick();await jest.advanceTimersByTimeAsync(26);await lower;await jest.advanceTimersByTimeAsync(13000);expect(f.action).toHaveBeenCalledTimes(2);
   }finally{await bounded.close();await f.client.close();jest.useRealTimers();}
  });
+});
+
+describe("opt-in managed SDK recall reranking", () => {
+  const recalled = ["native one", "native two", "relevant three"].map((content, i): RuntimeRecallItem => ({
+    type: "memory", id: `hit-${i}`, source: "vector", score: 0.5, content, memory: { messageRole: "user" },
+  }));
+  it("scores an authorized slate and returns only the selected original context", async () => {
+    const f = fixture();
+    const ranker = jest.fn<import("../../../src/client-runtime").RecallReranker>(async ({ candidates }) =>
+      candidates.map(({ id }, index) => ({ id, score: index })));
+    const client = new CortexRuntimeClient({ deploymentUrl: "https://fixture.convex.cloud",
+      client: f.port, fetchToken: f.fetchToken, recallReranker: ranker });
+    f.action.mockResolvedValue({ items: recalled, context: "native context", profileId: "profile" });
+    try {
+      const stock = await client.recall({ requestId: "stock", text: "question", limit: 2, rerank: false });
+      expect(stock.context).toBe("native context");
+      expect(ranker).not.toHaveBeenCalled();
+      const selected = await client.recall({ requestId: "s1", text: "question", limit: 2, rerank: { candidateLimit: 3 } });
+      expect(f.action.mock.calls[0][1]).not.toHaveProperty("rerank");
+      expect(f.action.mock.calls[1][1]).toEqual({
+        tenantId: "tenant", memorySpaceId: "space", text: "question", requestId: "s1",
+        limit: 3, memory: { effort: "max", maxEntries: 3 },
+      });
+      expect(selected.items.map(item => item.id)).toEqual(["hit-1", "hit-2"]);
+      expect(selected.context).not.toContain("native one");
+      expect(selected.context).toContain("relevant three");
+      expect(selected.rerank).toEqual({ status: "applied", candidates: 3, selected: 2 });
+    } finally { await client.close(); await f.client.close(); }
+  });
+  it("suppresses stale delivery when the authenticated principal changes during scoring", async () => {
+    const f = fixture();
+    const ranker: import("../../../src/client-runtime").RecallReranker = async ({ candidates }) => {
+      f.session({ ...verified, principalId: "different-principal" });
+      return candidates.map(({ id }) => ({ id, score: 1 }));
+    };
+    const client = new CortexRuntimeClient({ deploymentUrl: "https://fixture.convex.cloud",
+      client: f.port, fetchToken: f.fetchToken, recallReranker: ranker });
+    f.action.mockResolvedValue({ items: recalled, context: "native context", profileId: "profile" });
+    try {
+      await expect(client.recall({ requestId: "rotate", text: "question", limit: 2, rerank: true }))
+        .rejects.toMatchObject({ code: "SESSION_CHANGED", outcome: "uncertain" });
+      expect(f.action).toHaveBeenCalledTimes(1);
+    } finally { await client.close(); await f.client.close(); }
+  });
+  it("reranks original windows, packs selected evidence, and leaves stock selection intact", async () => {
+    const f = fixture();
+    const turn = (id: string, text: string, order: number) => ({ id, text, order, step: 0, role: "user" as const, timestamp: 1000 });
+    const original = turn("b", "I attended on April 11.", 1);
+    const next = turn("c", "It was the workshop on violin repair.", 2);
+    const items = mergeSourceRecallWindows([{ anchor: "a", score: 1, turns: [turn("a", "Workplace update", 0)] },
+      { anchor: "b", score: 0.5, turns: [original, next] }]);
+    const ranker = jest.fn<import("../../../src/client-runtime").RecallReranker>(async ({ candidates }) => {
+      expect(candidates[1]?.text).toContain(next.text);
+      return candidates.map(({ id }, index) => ({ id, score: index }));
+    });
+    const client = new CortexRuntimeClient({ deploymentUrl: "https://fixture.convex.cloud", client: f.port, fetchToken: f.fetchToken, recallReranker: ranker });
+    try {
+      f.action.mockResolvedValueOnce({ items: recalled, context: "stock", profileId: "profile" });
+      expect((await client.recall({ requestId: "stock", text: "workshop", sourceFirst: false })).context).toBe("stock");
+      expect(f.action.mock.calls[0]![1]).not.toHaveProperty("sourceFirst");
+      f.action.mockResolvedValueOnce({ items, context: "", profileId: "profile", sourceRecall: { hits: 2, unresolved: 0, bounded: false } });
+      const result = await client.recall({ requestId: "source", text: "workshop", sourceFirst: true, limit: 1, rerank: true });
+      expect(f.action.mock.calls[1]![1]).toMatchObject({ sourceFirst: true });
+      expect(result.items[0]?.sourceWindow?.turns).toEqual([original, next]);
+      expect(result.context).toContain(original.text);
+      expect(result.context).not.toContain("Workplace update");
+      expect(result.rerank?.status).toBe("applied");
+    } finally { await client.close(); await f.client.close(); }
+  });
 });

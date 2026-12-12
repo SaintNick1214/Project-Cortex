@@ -85,10 +85,6 @@ export async function planBeliefs(input: { eventId: string; sequence: number; so
     if (!validateConflictDecision(decision, matching).valid || (decision.action === "NONE" && !decision.targetFactId)
       || (decision.action === "ADD" && decision.targetFactId !== null)) throw new Error("INVALID_BELIEF_DECISION");
     const target = decision.targetFactId ? virtual.get(decision.targetFactId) : undefined;
-    // The original native CAS writes each fact once. A second rewrite of an
-    // in-plan target is not representable and must not partially commit.
-    if (binding && (decision.action === "UPDATE" || decision.action === "SUPERSEDE")
-      && entries.some(entry => entry.next?.factId === target?.factId)) throw new Error("INVALID_BELIEF_DECISION");
     const id = decision.action === "UPDATE" ? target!.factId : await semanticHash(JSON.stringify([input.eventId, BELIEF_POLICY_VERSION, ordinal, candidate.fact]));
     const entry: BeliefPlanEntry = { ordinal, slotKey, candidate, ...(binding ? { candidateBinding: binding } : {}), decision, targetFactId: decision.targetFactId };
     if (decision.action !== "NONE") {
@@ -100,7 +96,8 @@ export async function planBeliefs(input: { eventId: string; sequence: number; so
         tags: candidate.tags ?? [], entities: candidate.entities ?? [], relations: candidate.relations ?? [],
         sourceType: input.source.lineage.role === "tool" ? "tool" : "conversation", version: decision.action === "UPDATE" ? target!.version + 1 : 1,
         createdAt: target && decision.action === "UPDATE" ? target.createdAt : input.source.createdAt, updatedAt: input.source.createdAt,
-        ...(decision.action === "SUPERSEDE" ? { supersedes: target!.factId } : {}) };
+        ...(decision.action === "SUPERSEDE" ? { supersedes: target!.factId }
+          : decision.action === "UPDATE" && target?.supersedes ? { supersedes: target.supersedes } : {}) };
       if (decision.action === "SUPERSEDE") virtual.delete(target!.factId);
       virtual.set(id, entry.next); if (!(id in expectedVersions)) expectedVersions[id] = 0;
     }

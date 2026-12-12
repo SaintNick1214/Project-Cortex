@@ -27,7 +27,8 @@ jest.unstable_mockModule("../../../convex-dev/runtimeAuth", () => ({ ...auth,
     const guard = ["authority", args[1], args[2]];
     // Existing parallel branches can interleave differently when a raw read
     // completes sooner. Keep each originating callsite's predicate order.
-    const branch = new Error().stack?.split("\n").find(line => line.includes("/convex-dev/")
+    // Jest uses native separators in Windows stack frames.
+    const branch = new Error().stack?.replaceAll("\\", "/").split("\n").find(line => line.includes("/convex-dev/")
       && !line.includes("/runtimeAuth.ts:") && !line.includes("ConvexMemoryRepository.authority "))?.trim() ?? "direct";
     const ordered = guardBranches.get(branch) ?? []; ordered.push(guard); guardBranches.set(branch, ordered);
     guards.push(guard); return auth.recheckAuthority(...args);

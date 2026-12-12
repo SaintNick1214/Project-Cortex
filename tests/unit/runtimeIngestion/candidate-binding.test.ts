@@ -15,11 +15,11 @@ import { parseSourceFactsResponse } from "../../../src/domain/sources";
 import { getFunctionName } from "convex/server";
 
 const calls: LanguageModelV4CallOptions[] = [];
-let outputs: string[] = [];
+let outputs: (string | Error)[] = [];
 jest.unstable_mockModule("@convex-dev/ai-sdk-provider", () => ({ convexGateway: (modelId: string): LanguageModelV4 => ({
   specificationVersion: "v4", provider: "convexGateway.chat", modelId, supportedUrls: {},
   doGenerate: async input => {
-    calls.push(input); const text = outputs.shift(); if (text === undefined) throw new Error("Unplanned provider call");
+    calls.push(input); const text = outputs.shift(); if (text instanceof Error) throw text; if (text === undefined) throw new Error("Unplanned provider call");
     return { content: [{ type: "text", text }], warnings: [], finishReason: { unified: "stop", raw: "stop" },
       usage: { inputTokens: { total: 2, noCache: 2, cacheRead: 0, cacheWrite: undefined }, outputTokens: { total: 1, text: 1, reasoning: 0 } },
       response: { body: { id: "offline-candidate", model: modelId, choices: [{ finish_reason: "stop" }], usage: { prompt_tokens: 2, completion_tokens: 1 } } } };
@@ -92,6 +92,27 @@ async function proposal(owned: Awaited<ReturnType<Fixture["extracted"]>>) {
 describe("source-owned candidate decision bindings", () => {
   beforeEach(() => { jest.spyOn(Date, "now").mockReturnValue(now); calls.length = 0; outputs = []; });
   afterEach(() => { jest.restoreAllMocks(); });
+  it.each([true, false])("reports an observed 503 only for an opted-in rehearsal, with the native liability intact (%s)", async sandbox => {
+    const f = await fixture();
+    const url = "https://unit-test-123.convex.cloud";
+    jest.replaceProperty(process, "env", { ...process.env, CONVEX_CLOUD_URL: url,
+      CORTEX_FACT_ASSERTION_SHADOW: sandbox ? "1" : "0", CORTEX_BENCH_ASSERTION_DEPLOYMENT: url });
+    const scope = "a".repeat(22);
+    for (const row of [f.reference, ...["runtimeAuthMemberships", "runtimeAuthScopes", "runtimeAuthGrants"].flatMap(t => f.db.table(t))]) {
+      Object.assign(row, { tenantId: "windows-lme-" + scope, ...(row.memorySpaceId ? {memorySpaceId:"memory-" + scope} : {}) });
+    }
+    const source = await f.source(), event = await ingestion.enqueueSourceEvent(f.ctx, f.reference, source);
+    outputs.push(Object.assign(new Error("PRIVATE_PROVIDER_BODY"), {name:"AI_APICallError",statusCode:503}));
+    await f.worker(event.eventId);
+    const stage = f.db.table("runtimeIngestionStages").find(row => row.stage === "extract");
+    expect(stage).toMatchObject({ state:"unknown", attempt:1,
+      failureCode: sandbox ? "INDEXING_OUTCOME_UNKNOWN_HTTP_503" : "INDEXING_OUTCOME_UNKNOWN" });
+    expect(JSON.stringify(stage)).not.toContain("PRIVATE_PROVIDER_BODY");
+    expect(f.db.table("runtimeModelAttempts")).toMatchObject([{state:"dispatch_pending",slotReleased:false}]);
+    await f.worker(event.eventId);
+    expect(calls).toHaveLength(1);
+    expect(f.db.table("facts")).toHaveLength(0);
+  });
   it("retains old unbound unequal-slot refusal and never interprets one result as the next candidate", async () => {
     const f = await fixture(), source = await f.source(), resolve = jest.fn(async () => add);
     await expect(planBeliefs({ eventId: "event", sequence: 1, source, candidates: attributed(source), existing: [], resolve })).rejects.toThrow("AMBIGUOUS_EXTRACTION_SLOT");
@@ -110,13 +131,34 @@ describe("source-owned candidate decision bindings", () => {
     expect(plan.entries.map(e => e.candidate)).toEqual(candidates); expect(plan.entries.map(e => e.next?.object)).toEqual(["oak", "maple"]);
     expect(plan.entries.map(e => e.candidateBinding?.ordinal)).toEqual([0, 1]); expect(plan.entries[0]!.candidateBinding?.candidateId).not.toBe(plan.entries[1]!.candidateBinding?.candidateId);
   });
-  it.each(["unbound", "wrong-candidate", "rewrite-new-target", "supersede-new-target"])("refuses %s resolution before a plan can be committed", async kind => {
+  it.each(["unbound", "wrong-candidate"])("refuses %s resolution before a plan can be committed", async kind => {
     const f = await fixture(), source = await f.source(), candidates = attributed(source);
     const bindings = await sourceCandidateBindings({ eventId: "event", sequence: 1, source, candidates, attempt: 1 });
     await expect(planBeliefs({ eventId: "event", sequence: 1, source, candidates, existing: [], candidateAttempt: 1,
-      resolve: async (_candidate, matching, _ordinal, binding) => kind === "unbound" ? add : { candidateBinding: kind === "wrong-candidate" ? bindings[0]!.binding : binding!,
-        decision: kind === "rewrite-new-target" || kind === "supersede-new-target" ? { action: kind === "rewrite-new-target" ? "UPDATE" : "SUPERSEDE", targetFactId: matching[0]!.factId, mergedFact: "Changed", reason: "Cannot atomically rewrite an uncommitted target" } : add } })).rejects.toThrow("INVALID_BELIEF_DECISION");
+      resolve: async () => kind === "unbound" ? add : { candidateBinding: bindings[0]!.binding,
+        decision: add } })).rejects.toThrow("INVALID_BELIEF_DECISION");
     expect(f.db.table("facts")).toHaveLength(0);
+  });
+  it.each(["UPDATE", "SUPERSEDE"] as const)("commits %s of a fact first proposed within the same source", async action => {
+    const f = await fixture();
+    const owned = await f.extracted();
+    const plan = await planBeliefs({ eventId: owned.event.eventId, sequence: owned.event.sequence, source: owned.value,
+      candidates: JSON.parse(owned.input.extraction) as AttributedFact[], existing: [], candidateAttempt: owned.owned.attempt,
+      resolve: async (_candidate, matching, _ordinal, binding) => ({ candidateBinding: binding!, decision: {
+        action, targetFactId: matching[0]!.factId, mergedFact: action === "UPDATE" ? second.fact : null, reason: "Source corrects the prior candidate",
+      } }) });
+    const [firstEntry, secondEntry] = plan.entries;
+    await f.call(beliefs.commit, { ...owned.owned, planCanonical: canonicalModelJson(plan) });
+    const history = f.db.table("runtimeBeliefHistory");
+    expect(history.map(row => row.action)).toEqual(["ADD", action]);
+    expect(JSON.parse(history[1]!.beforeCanonical as string)).toEqual(JSON.parse(canonicalModelJson(firstEntry!.next)));
+    const stored = f.db.table("facts");
+    expect(stored.filter(row => !row.supersededBy)).toMatchObject([{ factId: secondEntry!.next!.factId, fact: second.fact }]);
+    expect(stored.find(row => row.factId === firstEntry!.next!.factId)?.version).toBe(2);
+    if (action === "SUPERSEDE") expect(stored.find(row => row.factId === firstEntry!.next!.factId)?.supersededBy).toBe(secondEntry!.next!.factId);
+    expect(f.db.table("runtimeMemoryReceipts")).toHaveLength(1);
+    expect(f.db.table("runtimeBeliefOutbox")).toHaveLength(1);
+    expect(f.db.table("runtimeIngestionStages").find(row => row.stage === "facts")).toMatchObject({ state: "complete" });
   });
   it("executes the real worker/Gateway twice for two candidate conflicts, then commits both without replay or extraction loss", async () => {
     const f = await fixture(), earlier = await f.source("prior"); const before = await ingestion.enqueueSourceEvent(f.ctx, f.reference, earlier);
@@ -137,6 +179,36 @@ describe("source-owned candidate decision bindings", () => {
     expect(f.db.table("runtimeBudgetAccounts").every(x => x.reservedUnits === 0 && x.activeConcurrency === 0)).toBe(true);
     const count = calls.length, rows = canonicalModelJson(f.db.table("facts")); await f.worker(event.eventId, "facts");
     expect(calls).toHaveLength(count); expect(canonicalModelJson(f.db.table("facts"))).toBe(rows); expect(f.db.table("runtimeBeliefHistory")).toHaveLength(3);
+  });
+  it.each(["candidate-1", "out-of-candidate-id"])("binds a supersession target to the exact current candidate list (%s)", async targetFactId => {
+    const f = await fixture(), source = await f.source();
+    const event = await ingestion.enqueueSourceEvent(f.ctx, f.reference, source);
+    outputs.push(JSON.stringify({ facts: [first, second] }));
+    await f.worker(event.eventId);
+    outputs.push(JSON.stringify({ action: "SUPERSEDE", targetFactId, mergedFact: null, reason: "Correction" }));
+    await f.worker(event.eventId, "facts");
+    expect(JSON.stringify(calls.at(-1)?.prompt)).toContain('[ID: candidate-1]');
+    const stage = f.db.table("runtimeIngestionStages").find(row => row.stage === "facts")!;
+    if (targetFactId !== "candidate-1") {
+      expect(stage).toMatchObject({ state: "unknown", failureCode: "BELIEF_TARGET_OUTSIDE_CANDIDATES" });
+      expect(f.db.table("facts")).toHaveLength(0);
+      expect(f.db.table("runtimeBeliefHistory")).toHaveLength(0);
+      expect(f.db.table("runtimeMemoryReceipts")).toHaveLength(0);
+      return;
+    }
+    expect(stage.state).toBe("complete");
+    const plan = JSON.parse(stage.payloadCanonical as string) as BeliefPlanV1;
+    const [firstId, secondId] = plan.entries.map(entry => entry.next!.factId);
+    expect(plan.entries[1]!.targetFactId).toBe(firstId);
+    expect(f.db.table("facts")).toEqual(expect.arrayContaining([
+      expect.objectContaining({ factId: firstId, supersededBy: secondId }),
+      expect.objectContaining({ factId: secondId, supersedes: firstId }),
+    ]));
+    const count = calls.length;
+    await f.worker(event.eventId, "facts");
+    expect(calls).toHaveLength(count);
+    expect(f.db.table("runtimeBeliefHistory").map(row => row.action)).toEqual(["ADD", "SUPERSEDE"]);
+    expect(f.db.table("runtimeMemoryReceipts")).toHaveLength(1);
   });
   it.each(["candidateId", "ordinal", "operationId", "semanticId", "sourceHash", "missing", "truncated"])("native commit rejects %s private binding tampering atomically", async kind => {
     const f = await fixture(), owned = await f.extracted(), plan = await proposal(owned);

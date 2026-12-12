@@ -84,6 +84,8 @@ export interface PromptOptions {
   customInstructions?: string;
   /** Maximum facts to include in prompt */
   maxExistingFacts?: number;
+  /** Expose relationship status without exposing historical fact IDs. */
+  hideRelationshipIds?: boolean;
 }
 
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
@@ -260,15 +262,15 @@ export function buildSystemPrompt(options?: PromptOptions): string {
 /**
  * Format temporal status for a fact
  */
-function formatTemporalStatus(fact: FactRecord, now: number): string {
+function formatTemporalStatus(fact: FactRecord, now: number, hideRelationshipIds = false): string {
   const statusParts: string[] = [];
 
   // Supersession chain info - CRITICAL for understanding fact currency
   if (fact.supersededBy) {
-    statusParts.push(`⚠️ SUPERSEDED by ${fact.supersededBy}`);
+    statusParts.push(hideRelationshipIds ? "⚠️ SUPERSEDED" : `⚠️ SUPERSEDED by ${fact.supersededBy}`);
   }
   if (fact.supersedes) {
-    statusParts.push(`Replaced: ${fact.supersedes}`);
+    statusParts.push(hideRelationshipIds ? "Replaced: an older fact" : `Replaced: ${fact.supersedes}`);
   }
 
   // Validity window
@@ -332,7 +334,7 @@ Facts with "Replaced:" indicate they superseded an older fact.
     }
 
     factsToInclude.forEach((fact, index) => {
-      const temporalStatus = formatTemporalStatus(fact, now);
+      const temporalStatus = formatTemporalStatus(fact, now, options?.hideRelationshipIds);
       prompt += `${index + 1}. [ID: ${fact.factId}] "${fact.fact}"
    Type: ${fact.factType}
    Subject: ${fact.subject || "unknown"}
@@ -378,6 +380,32 @@ export function buildConflictResolutionPrompt(
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 // Response Parsing
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+export class InvalidBeliefTargetError extends Error {
+  constructor() { super("BELIEF_TARGET_OUTSIDE_CANDIDATES"); }
+}
+
+/** Construct and decode against the same request-local table. The planner
+ * still validates the decoded storage ID against its current read set. */
+export function prepareScopedConflictResolution(
+  newFact: ConflictCandidate, existingFacts: readonly FactRecord[], clock: DomainClock,
+) {
+  const candidates = existingFacts.slice(0, 100).map((fact, index) => ({
+    fact, handle: `candidate-${index + 1}`,
+  }));
+  const prompt = buildConflictResolutionPrompt(newFact, candidates.map(({ fact, handle }) => ({
+    ...fact, factId: handle,
+  })), { maxExistingFacts: 100, hideRelationshipIds: true,
+    customInstructions: "For UPDATE, SUPERSEDE, or NONE, copy the exact candidate ID listed in the Existing Facts section of this request. Only that list contains valid targets. Do not use example IDs or historical facts as targets. For ADD, targetFactId must be null.",
+  }, clock);
+  const decode = (decision: ConflictDecision): ConflictDecision => {
+    if (decision.targetFactId === null && decision.action === "ADD") return decision;
+    const target = candidates.find(({ handle }) => handle === decision.targetFactId);
+    if (!target || decision.action === "ADD") throw new InvalidBeliefTargetError();
+    return { ...decision, targetFactId: target.fact.factId };
+  };
+  return { ...prompt, decode };
+}
 
 /**
  * Parse LLM response into a ConflictDecision

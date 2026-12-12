@@ -14,7 +14,7 @@ import { SOURCE_EXTRACTION_POLICY_VERSION, extractSourceFacts, prepareSourceCont
 import { DEFAULT_EMBEDDING_PROFILE, assertSupportedEmbeddingProfile, assertProfileMatches, semanticHash } from "../src/domain/profile";
 import { canonicalModelJson } from "../src/domain/model-policy";
 import type { ModelOperationKey, ModelPolicySnapshotV1 } from "../src/domain/model-policy";
-import { buildConflictResolutionPrompt } from "../src/domain/conflicts";
+import { InvalidBeliefTargetError, prepareScopedConflictResolution } from "../src/domain/conflicts";
 import { planBeliefs, beliefSlot } from "../src/domain/belief-plan";
 import { runtimeAuthorityReference } from "./runtimeAuthSchema";
 import { ingestionStage, unreservedCapacityRefusal } from "./runtimeIngestionSchema";
@@ -23,6 +23,8 @@ import { dataAuthorityReference, requireDataAuthority } from "./runtimeDataAuth"
 import { bindTrustedBudget, assertUnreservedIngestionCapacity } from "./runtimeModelPolicy";
 import type { UnreservedCapacityRefusal } from "./runtimeModelPolicy";
 import type { ConflictDecision } from "../src/domain/conflicts";
+import { benchmarkScope } from "./runtimeBenchmarkAssertions";
+import { diagnosticForInterruption } from "./runtimeGateway";
 import { createGatewayMemoryModel } from "./runtimeMemoryGateway";
 import { deferForegroundStage } from "./runtimeIngestionPriority";
 
@@ -602,13 +604,19 @@ export const status = mutation({ args: { tenantId: v.optional(v.string()), memor
   return { eventId: event.eventId, sequence: event.sequence, eligibility: event.eligibility,
     stages: (await readEventStages(ctx, event)).map(s => ({ stage: s.stage, state: s.state, attempt: s.attempt, failureCode: s.failureCode ?? null, receiptId: s.receiptId ?? null })) };
 } });
+export async function readIngestionBeliefs(repository: ConvexMemoryRepository, source: SourceContent, candidates: readonly AttributedFact[]) {
+  const isolated = benchmarkScope(source.tenantId, source.memorySpaceId);
+  const existing = isolated ? await repository.listBeliefSlotFacts(source.ownerPrincipalId, new Set(candidates.map(beliefSlot)))
+    : await repository.listFacts({ limit: 100 });
+  if (existing.length === 100) ingestionDenied("BELIEF_SCOPE_TOO_BROAD");
+  return existing;
+}
 export const stageInput = internalQuery({ args: leaseArgs, handler: async (ctx, args) => {
   const current = await requireStageLease(ctx, args); const extract = await stageRow(ctx, current.event, "extract");
   const repository = new ConvexMemoryRepository(ctx, args.reference, "read");
-  const existing = args.stage === "facts" ? await repository.listFacts({ limit: 100 }) : [];
-  // No truncated read-set is represented as a complete conflict plan.
-  if (existing.length === 100) ingestionDenied("BELIEF_SCOPE_TOO_BROAD");
-  return { ...current, extraction: extract.payloadCanonical ?? "[]", existing };
+  const storedExtraction = extract.payloadCanonical ?? "[]";
+  const existing = args.stage === "facts" ? await readIngestionBeliefs(repository, current.source, JSON.parse(storedExtraction) as AttributedFact[]) : [];
+  return { ...current, extraction: storedExtraction, existing };
 } });
 /** Store a confirmed model result before its CAS/native commit. Safe replans reuse the extracted candidates; unchanged read sets reuse paid decisions. */
 export const persistDraft = internalMutation({ args: { ...leaseArgs, payloadCanonical: v.string() }, handler: async (ctx, args) => {
@@ -725,10 +733,10 @@ export async function processStageHandler(ctx: ActionCtx, args: { reference: Run
           if (!binding) ingestionDenied("INVALID_BELIEF_PLAN");
           const duplicate = identicalBelief(candidate, existing); if (duplicate) return { candidateBinding: binding, decision: duplicate };
           await repository.recheckAuthority(); dispatched = true;
-          const prompt = buildConflictResolutionPrompt(candidate, [...existing], { maxExistingFacts: 100 }, { now: () => input.source.createdAt });
+          const prompt = prepareScopedConflictResolution(candidate, existing, { now: () => input.source.createdAt });
           const decision = await model.resolve({ purpose: "facts.resolve", operationId: `${operationId}:${ordinal}`, policyVersion: input.event.beliefVersion,
             attempt: 1, source: input.source.lineage, system: prompt.system, prompt: prompt.user, candidate });
-          return { candidateBinding: binding, decision };
+          return { candidateBinding: binding, decision: prompt.decode(decision) };
         } });
       await ctx.runMutation(ref<"mutation", StageLease & { payloadCanonical: string }, null>("mutation", "runtimeIngestion:persistDraft"), { ...lease, payloadCanonical: canonicalModelJson(plan) });
       try {
@@ -771,12 +779,16 @@ export async function processStageHandler(ctx: ActionCtx, args: { reference: Run
       } catch (waitError) { error = waitError; }
     }
     const safe = !dispatched || predispatch(error);
+    const observed = !safe && benchmarkScope(lease.reference.tenantId, lease.reference.memorySpaceId ?? "")
+      ? diagnosticForInterruption(error) : undefined;
     const knownFailure = args.stage === "extract" && (extractionReturned && outputError(error) || controlCode(error) === "INVALID_MODEL_OUTPUT")
       ? "invalid_output" as const : args.stage === "facts" && error instanceof Error && error.message === "AMBIGUOUS_EXTRACTION_SLOT"
         ? "ambiguous_extraction" as const : undefined;
     await ctx.runMutation(ref<"mutation", StageLease & { uncertain: boolean; failureCode: string; domainFailure?: typeof knownFailure }, null>("mutation", "runtimeIngestion:failStage"),
       { ...lease, uncertain: !safe, failureCode: controlCode(error) === "REPLAN_REQUIRED" ? "REPLAN_REQUIRED"
-        : controlCode(error) === "CAPACITY_WAIT_EXPIRED" ? "CAPACITY_WAIT_EXPIRED" : safe ? "INDEXING_FAILED" : "INDEXING_OUTCOME_UNKNOWN",
+        : error instanceof InvalidBeliefTargetError ? error.message
+        : controlCode(error) === "CAPACITY_WAIT_EXPIRED" ? "CAPACITY_WAIT_EXPIRED" : safe ? "INDEXING_FAILED"
+        : observed ? "INDEXING_OUTCOME_UNKNOWN_" + observed : "INDEXING_OUTCOME_UNKNOWN",
       ...(knownFailure ? { domainFailure: knownFailure } : {}) });
   }
   return null;
