@@ -89,7 +89,7 @@ beforeAll(async () => {
   );
   fs.writeFileSync(
     path.join(root, "node_modules/convex/package.json"),
-    '{"name":"convex","version":"1.46.0","type":"module","bin":{"convex":"bin/main.js"}}',
+    '{"name":"convex","version":"1.51.2","type":"module","bin":{"convex":"bin/main.js"}}',
   );
   fs.writeFileSync(
     path.join(root, "node_modules/convex/bin/main.js"),

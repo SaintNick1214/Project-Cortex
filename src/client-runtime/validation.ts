@@ -1,7 +1,11 @@
 import type { RuntimeObservation, RuntimePublicPart, RuntimeRun, RuntimeScope, RuntimeSession, RuntimeStartResult, TextSubmitV1 } from "./types.js";
+import { recallRerankPlan } from "../domain/recall-reranking.js";
+import type { RecallRerankOption } from "../domain/recall-reranking.js";
 import { normalizeMemoryEffortRequest } from "../domain/memory-effort.js";
 import type { MemoryEffortRequest, MemoryEffortTrace, MemoryEffortStopReason } from "../domain/memory-effort.js";
 import type { RuntimeRecallRequest, RuntimeRecallResult } from "./types.js";
+import { renderSourceRecallTurns, SOURCE_RECALL_WINDOW_TURNS } from "../domain/source-first-recall.js";
+import type { RecallSourceTurn, RecallSourceWindow } from "../domain/source-first-recall.js";
 
 export class CortexRuntimeError extends Error {
   readonly version = 1;
@@ -55,13 +59,20 @@ export function memoryEffortRequest(input: unknown): MemoryEffortRequest {
   try { return normalizeMemoryEffortRequest(value as MemoryEffortRequest); } catch { return invalid(); }
 }
 export function recallRequest(input: unknown): RuntimeRecallRequest {
-  const value = object(input); exact(value, ["text", "requestId"], ["limit", "memory"]);
+  const value = object(input); exact(value, ["text", "requestId"], ["limit", "memory", "rerank", "sourceFirst"]);
   if (typeof value.text !== "string" || !value.text.trim() || new TextEncoder().encode(value.text).length > 120000) invalid();
   unicode(value.text);
   if (value.limit !== undefined && natural(value.limit) < 1) invalid();
+  const rerank = value.rerank;
+  if (value.sourceFirst !== undefined && typeof value.sourceFirst !== "boolean") invalid();
+  if (rerank !== undefined && typeof rerank !== "boolean") object(rerank);
+  try { recallRerankPlan(rerank, value.limit as number | undefined); }
+  catch { invalid(); }
   return { text: value.text, requestId: identifier(value.requestId, 512),
     ...(value.limit === undefined ? {} : { limit: value.limit as number }),
-    ...(value.memory === undefined ? {} : { memory: memoryEffortRequest(value.memory) }) };
+    ...(value.memory === undefined ? {} : { memory: memoryEffortRequest(value.memory) }),
+    ...(rerank === undefined ? {} : { rerank: rerank as RecallRerankOption }),
+    ...(value.sourceFirst === true ? { sourceFirst: true } : {}) };
 }
 function wireArray(input: unknown, maximum: number): unknown[] {
   if (!Array.isArray(input) || Object.getPrototypeOf(input) !== Array.prototype || input.length > maximum) invalid("INVALID_RESPONSE");
@@ -94,6 +105,21 @@ export function runtimeMemoryEffortTrace(input: unknown): MemoryEffortTrace {
       ...(row.retrievalRoute === undefined ? {} : { retrievalRoute: row.retrievalRoute as "direct-facts-v1" | "semantic-v1" })};
   } catch { return invalid("INVALID_RESPONSE"); }
 }
+function recallSourceWindow(input: unknown): RecallSourceWindow {
+  const window = object(input); exact(window, ["anchors", "turns"]);
+  const anchors = wireArray(window.anchors, SOURCE_RECALL_WINDOW_TURNS).map(id => identifier(id, 512));
+  const turns = wireArray(window.turns, SOURCE_RECALL_WINDOW_TURNS).map(inputTurn => {
+    const turn = object(inputTurn); exact(turn, ["id", "role", "timestamp", "text", "order", "step"]);
+    if (!["user", "assistant", "tool"].includes(turn.role as string) || typeof turn.text !== "string"
+      || typeof turn.timestamp !== "number" || !Number.isFinite(turn.timestamp) || turn.timestamp < 0 || turn.timestamp > 8.64e15) invalid();
+    return { id: identifier(turn.id, 512), role: turn.role as RecallSourceTurn["role"],
+      timestamp: turn.timestamp, text: turn.text, order: natural(turn.order), step: natural(turn.step) };
+  });
+  const ids = new Set(turns.map(turn => turn.id));
+  if (!anchors.length || new Set(anchors).size !== anchors.length || ids.size !== turns.length
+    || anchors.some(id => !ids.has(id))) invalid();
+  return { anchors, turns };
+}
 export function recallResult(input: unknown): RuntimeRecallResult {
   try {
     const row=object(input);
@@ -101,6 +127,9 @@ export function recallResult(input: unknown): RuntimeRecallResult {
     const items=wireArray(row.items,Number.MAX_SAFE_INTEGER).map(inputItem=>{
       const item=object(inputItem);
       if(!["memory","fact"].includes(item.type as string) || typeof item.content!=="string" || typeof item.source!=="string" || typeof item.score!=="number" || !Number.isFinite(item.score)) invalid();
+      const sourceWindow = item.sourceWindow === undefined ? undefined : recallSourceWindow(item.sourceWindow);
+      if (sourceWindow && (item.type !== "memory" || item.source !== "source-window" || !sourceWindow.anchors.includes(item.id as string)
+        || item.content !== renderSourceRecallTurns(sourceWindow.turns))) invalid();
       let retrieval: {depth:number;path:string[]} | undefined;
       if(item.retrieval!==undefined) {const value=object(item.retrieval);exact(value,["depth","path"]);if(natural(value.depth)<1)invalid();
         retrieval={depth:value.depth as number,path:wireArray(value.path,4096).map(key=>identifier(key,1024))};if(!retrieval.path.length)invalid();}
@@ -110,10 +139,36 @@ export function recallResult(input: unknown): RuntimeRecallResult {
           ...(value.relationshipPath===undefined?{}:{relationshipPath:identifier(value.relationshipPath,4096)})};}
       return {type:item.type as "memory"|"fact",id:identifier(item.id,512),content:item.content,source:item.source,score:item.score,
         ...(item.tenantId===undefined?{}:{tenantId:identifier(item.tenantId)}),...(item.userId===undefined?{}:{userId:identifier(item.userId)}),...(graphContext?{graphContext}:{}),
-        ...(item.memory===undefined?{}:{memory:object(item.memory)}),...(item.fact===undefined?{}:{fact:object(item.fact)}),...(retrieval?{retrieval}:{})};
+        ...(item.memory===undefined?{}:{memory:object(item.memory)}),...(item.fact===undefined?{}:{fact:object(item.fact)}),...(retrieval?{retrieval}:{}),...(sourceWindow?{sourceWindow}:{})};
     });
+    let sourceRecall: RuntimeRecallResult["sourceRecall"];
+    if (row.sourceRecall !== undefined) {
+      const trace = object(row.sourceRecall); exact(trace, ["hits", "unresolved", "bounded"], ["witness"]);
+      if (typeof trace.bounded !== "boolean") invalid();
+      sourceRecall = { hits: natural(trace.hits), unresolved: natural(trace.unresolved), bounded: trace.bounded };
+      if (trace.witness !== undefined) {
+        const witness = object(trace.witness); exact(witness, ["hits", "expanded", "merged"]);
+        const ids = (input: unknown, limit: number) => wireArray(input, limit).map(id => identifier(id, 512));
+        const hits = wireArray(witness.hits, 100).map((input, index) => {
+          const hit = object(input); exact(hit, ["rank", "kind", "id"], ["anchor"]);
+          if (hit.rank !== index + 1 || !["fact", "memory"].includes(hit.kind as string)) invalid();
+          return { rank: index + 1, kind: hit.kind as string, id: identifier(hit.id, 512),
+            ...(hit.anchor === undefined ? {} : { anchor: identifier(hit.anchor, 512) }) };
+        });
+        if (hits.length !== sourceRecall.hits) invalid();
+        sourceRecall.witness = { hits, expanded: wireArray(witness.expanded, 100).map(input => {
+          const window = object(input); exact(window, ["anchor", "turns"]);
+          return { anchor: identifier(window.anchor, 512), turns: ids(window.turns, 7) };
+        }), merged: wireArray(witness.merged, 100).map(input => {
+          const window = object(input); exact(window, ["anchors", "turns"]);
+          return { anchors: ids(window.anchors, 14), turns: ids(window.turns, 14) };
+        }) };
+      }
+      const ids = items.flatMap(item => item.sourceWindow?.turns.map(turn => turn.id) ?? []);
+      if (sourceRecall.unresolved > sourceRecall.hits || items.some(item => !item.sourceWindow) || new Set(ids).size !== ids.length) invalid();
+    }
     return {items,context:row.context,profileId:identifier(row.profileId),...(row.deliveryExpiresAt===undefined?{}:{deliveryExpiresAt:deliveryDeadline(row.deliveryExpiresAt)}),
-      ...(row.memoryEffort===undefined?{}:{memoryEffort:runtimeMemoryEffortTrace(row.memoryEffort)})};
+      ...(row.memoryEffort===undefined?{}:{memoryEffort:runtimeMemoryEffortTrace(row.memoryEffort)}),...(sourceRecall?{sourceRecall}:{})};
   } catch {return invalid("INVALID_RESPONSE");}
 }
 export function textSubmit(input: unknown): TextSubmitV1 {

@@ -41,6 +41,7 @@ allow-dependencies-licenses:
   # Internal packages by npm name
   - "pkg:npm/@cortexmemory/sdk"
   - "pkg:npm/@cortexmemory/cli"
+  - "pkg:npm/@cortexmemory/templates"
   - "pkg:npm/@cortexmemory/vercel-ai-provider"
   - "pkg:npm/@cortexmemory/vercel-ai-quickstart"
   # Internal packages by workspace path (scanner sometimes uses lockfile paths)

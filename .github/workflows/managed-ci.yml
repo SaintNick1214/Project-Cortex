@@ -61,7 +61,8 @@ jobs:
       CONVEX_DEPLOY_KEY: '${{ secrets.CORTEX_CI_CONVEX_DEPLOY_KEY }}'
       CONVEX_DEPLOY_KEY_CLI: '${{ secrets.CORTEX_CI_CONVEX_DEPLOY_KEY_CLI }}'
       CORTEX_CI_MODEL_MANIFEST_ID: '${{ vars.CORTEX_CI_MODEL_MANIFEST_ID }}'
-      CORTEX_CI_MODEL_MANIFEST_REVISION: '${{ vars.CORTEX_CI_MODEL_MANIFEST_REVISION }}'
+      # Pin the reviewed disposable CI revision in the same commit as its compiled proofs.
+      CORTEX_CI_MODEL_MANIFEST_REVISION: '21'
     name: Deploy & Provision Scoped Runtime Fixtures
     runs-on: ubuntu-latest
     if: |
@@ -97,13 +98,13 @@ jobs:
           GITHUB_TOKEN: '${{ github.token }}'
           CI_CANDIDATE_SHA: '${{ inputs.candidate-sha }}'
         run: node scripts/ci-managed.mjs freshness
-      - name: Require explicitly approved disposable development targets
+      - name: Require explicitly approved disposable CI targets
         run: node scripts/ci/verify-disposable-targets.mjs
       - name: Write public CI JWT verification config (preserve existing host auth)
         run: node scripts/ci/runtime-fixtures.mjs auth-config
-      - name: Deploy SDK Convex backend to guarded dev target
+      - name: Deploy SDK Convex backend to guarded CI target
         run: npx convex deploy --yes
-      - name: Deploy CLI Convex backend to guarded distinct dev target
+      - name: Deploy CLI Convex backend to guarded distinct CI target
         run: npx convex deploy --yes
         env:
           CONVEX_URL: '${{ secrets.CORTEX_CI_CONVEX_URL_CLI }}'

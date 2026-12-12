@@ -5,6 +5,10 @@ import { emptyMemoryEffortTrace } from "./memory-effort.js";
 export interface MemoryEvidenceNode { key: string; item: RecallItem; lineage: SourceLineage; depth?: number; path?: string[]; literalPropertyPriority?: true }
 export interface MemoryEvidenceEdge { node: MemoryEvidenceNode; relationship: "supporting-source" | "derived-fact" | "exact-entity" }
 export interface MemoryEvidencePage { edges: MemoryEvidenceEdge[]; cursor: string | null; unavailableStages?: string[]; work?: number }
+export interface EvidenceTraversalProfile {
+  queuedSeeds: number; duplicateSeeds: number; seedWork: number; expansionWork: number;
+  expansionParents: number; maxPagesPerParent: number; selectedBeforeSeedRecovery: number;
+}
 /** BFS over actual bounded adjacency. Membership/hydration rows never add depth. */
 export async function traverseMemoryEvidence(input: {
   seeds: readonly MemoryEvidenceNode[]; policy: EffectiveMemoryEffortPolicy; now(): number; startedAt?: number;
@@ -12,6 +16,9 @@ export async function traverseMemoryEvidence(input: {
   /** Private native caller: every seed finished its full bind before expiry.
    * Allows pure bounded fitting after time expires, never another edge read. */
   retainValidatedSeedPrefixOnDeadline?: true;
+  /** Recover already admitted seeds when adjacency consumes the remaining work. */
+  retainValidatedSeedPrefixOnWork?: true;
+  profile?(value: EvidenceTraversalProfile): void;
   expand(node: MemoryEvidenceNode, cursor: string | null, limit: number): Promise<MemoryEvidencePage>;
 }) {
   if(input.startedAt!==undefined&&(!Number.isFinite(input.startedAt)||input.startedAt<0))throw new Error("INVALID_INPUT: invalid retrieval work start");
@@ -19,6 +26,7 @@ export async function traverseMemoryEvidence(input: {
   const trace = emptyMemoryEffortTrace(input.policy), seen = new Map<string, MemoryEvidenceNode>();
   const queue: MemoryEvidenceNode[] = [], selected: MemoryEvidenceNode[] = [];
   let work = 0,candidateBytes=0;
+  const pagesPerParent=input.profile?new Map<string,number>():undefined;
   const unitsFor=(node:MemoryEvidenceNode)=>new TextEncoder().encode(JSON.stringify({content:node.item.content,key:node.key,depth:node.depth,path:node.path})).length;
   const stop = (reason: MemoryEffortStopReason) => { if (!trace.stopReasons.includes(reason)) trace.stopReasons.push(reason); };
   const add = (node: MemoryEvidenceNode, depth: number, path: string[]) => {
@@ -39,6 +47,7 @@ export async function traverseMemoryEvidence(input: {
       && !(input.retainValidatedSeedPrefixOnDeadline&&trace.stopReasons.includes("deadline")&&!trace.stopReasons.includes("cancellation")&&!trace.stopReasons.includes("work"))) break;
     if (++work > input.policy.maxWork) { stop("work"); break; } add(seed, 1, [seed.key]);
   }
+  const queuedSeeds=queue.length,duplicateSeeds=trace.deduplicated,seedWork=work;
   // An empty/retired frontier must still report a spent inherited work budget.
   if (input.policy.evidenceRankingVersion===1&&!queue.length) await bounded();
   for (let index=0; index<queue.length; index++) {
@@ -55,6 +64,7 @@ export async function traverseMemoryEvidence(input: {
       if (await bounded()) break;
       const page = await input.expand(node,cursor,Math.min(input.policy.pageSize,input.policy.maxWork-work));
       work += Math.max(1,page.work ?? page.edges.length); trace.expanded++;
+      if(pagesPerParent)pagesPerParent.set(node.key,(pagesPerParent.get(node.key)??0)+1);
       if (await bounded()) break;
       for (const stage of page.unavailableStages ?? []) if (!trace.unavailableStages.includes(stage)) trace.unavailableStages.push(stage);
       for (const edge of page.edges) add(edge.node,node.depth!+1,[...node.path!,edge.node.key]);
@@ -62,7 +72,10 @@ export async function traverseMemoryEvidence(input: {
       cursor = page.cursor;
     } while (cursor !== null);
   }
-  if(input.retainValidatedSeedPrefixOnDeadline&&trace.stopReasons.includes("deadline")&&!trace.stopReasons.includes("cancellation")){
+  const selectedBeforeSeedRecovery=selected.length;
+  if(!trace.stopReasons.includes("cancellation")&&
+    ((input.retainValidatedSeedPrefixOnDeadline&&trace.stopReasons.includes("deadline"))||
+     (input.retainValidatedSeedPrefixOnWork&&trace.stopReasons.includes("work")))){
     if(await input.cancelled?.())stop("cancellation");
     else {
       // Only already-bound depth1 seeds are added to the selected prefix. This
@@ -108,5 +121,7 @@ export async function traverseMemoryEvidence(input: {
   for(const node of selected) trace.entriesByKind[node.item.type]++;
   if(trace.unavailableStages.length) stop("unavailable");
   if(!trace.stopReasons.length) stop("exhausted");
+  input.profile?.({queuedSeeds,duplicateSeeds,seedWork,expansionWork:work-seedWork,
+    expansionParents:pagesPerParent?.size??0,maxPagesPerParent:Math.max(0,...(pagesPerParent?.values()??[])),selectedBeforeSeedRecovery});
   return { nodes:selected, trace };
 }

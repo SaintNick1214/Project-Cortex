@@ -38,6 +38,16 @@ test("remote Agent setup refuses wrong target, foreign claims and missing explic
   const value = remoteAgentConfiguration(env); assert.equal(value.plan.kind, "sdk");
 });
 
+test("typed entries approve only exact disposable URLs for the scoped agent", () => {
+  const env = { ...environment(), CORTEX_CI_DISPOSABLE_DEPLOYMENTS: '["prod:owned-sdk","owned-cli"]' };
+  assert.equal(remoteAgentConfiguration(env).url, env.CONVEX_URL);
+  for (const url of [env.CONVEX_URL + "/", "https://prod:owned-sdk.convex.cloud", "https://foreign.convex.cloud"]) {
+    assert.throws(() => remoteAgentConfiguration({ ...env, CONVEX_URL: url }), /CI_REMOTE_TARGET_NOT_APPROVED/);
+  }
+  env.CORTEX_CI_DISPOSABLE_DEPLOYMENTS = '["prod:owned-sdk","owned-sdk"]';
+  assert.throws(() => remoteAgentConfiguration(env), /CI_REMOTE_TARGET_NOT_APPROVED/);
+});
+
 test("unpaid setup verifies current owner, publishes one immutable current V4 definition and exports only returned pins", async () => {
   const env = environment(), fake = client(env);
   let signal;

@@ -99,14 +99,15 @@ describe("real installer registry and binary", () => {
     const result = run(["init", directory, ...options, "--format", "json"]);
     expect(result.status).toBe(0);
     const output = JSON.parse(result.stdout);
-    expect(output.sdkVersion).toBe("0.39.0");
-    expect(output.convexVersion).toBe("1.46.0");
+    expect(output.sdkVersion).toBe("0.50.0");
+    expect(output.convexVersion).toBe("1.51.2");
     expect(output.deployment).toBe("staged");
     const manifest = JSON.parse(
       fs.readFileSync(path.join(directory, "package.json"), "utf8"),
     );
     expect(manifest.scripts.build).toBe("tsc");
-    expect(manifest.version).toBe("1.5.0");
+    expect(manifest.version).toBe("1.6.0");
+    expect(manifest.dependencies.convex).toBe(output.convexVersion);
     expect(fs.existsSync(path.join(directory, ".env.local"))).toBe(false);
     expect(fs.existsSync(path.join(directory, "convex/_generated"))).toBe(
       false,
@@ -143,6 +144,10 @@ describe("real installer registry and binary", () => {
     const result = run(["install", directory, ...options, "--format", "json"]);
     expect(result.status).toBe(0);
     expect(JSON.parse(result.stdout).functions).toBe("backend/nested");
+    expect(
+      JSON.parse(fs.readFileSync(path.join(directory, "package.json"), "utf8"))
+        .dependencies.convex,
+    ).toBe("1.51.2");
     const installed = tree(directory);
     for (const name of [
       ".env.local",
@@ -274,7 +279,7 @@ it.each([0, 7])(
       directory = path.join(root, `native-outcome-${exit}`);
     fs.mkdirSync(bin);
     const installer = `#!/usr/bin/env node
-const fs=require("node:fs"),path=require("node:path");fs.mkdirSync("node_modules/convex/bin",{recursive:true});fs.writeFileSync("node_modules/convex/package.json",JSON.stringify({version:"1.46.0",type:"module"}));fs.writeFileSync("node_modules/convex/bin/main.js",${JSON.stringify('import fs from "node:fs"; fs.writeFileSync("native-proof.json",JSON.stringify({args:process.argv.slice(2),agent:process.env.CONVEX_AGENT_MODE,hasKey:Boolean(process.env.CONVEX_DEPLOY_KEY),hasDeployment:Boolean(process.env.CONVEX_DEPLOYMENT),hasUrl:Boolean(process.env.CONVEX_URL)})); console.log("native diagnostic"); process.exit(EXIT);')}.replace("EXIT",String(${exit})));console.log("npm diagnostic");
+const fs=require("node:fs"),path=require("node:path");fs.mkdirSync("node_modules/convex/bin",{recursive:true});fs.writeFileSync("node_modules/convex/package.json",JSON.stringify({version:"1.51.2",type:"module"}));fs.writeFileSync("node_modules/convex/bin/main.js",${JSON.stringify('import fs from "node:fs"; fs.writeFileSync("native-proof.json",JSON.stringify({args:process.argv.slice(2),agent:process.env.CONVEX_AGENT_MODE,hasKey:Boolean(process.env.CONVEX_DEPLOY_KEY),hasDeployment:Boolean(process.env.CONVEX_DEPLOYMENT),hasUrl:Boolean(process.env.CONVEX_URL)})); console.log("native diagnostic"); process.exit(EXIT);')}.replace("EXIT",String(${exit})));console.log("npm diagnostic");
 `;
     fs.writeFileSync(path.join(bin, "npm"), installer, { mode: 0o700 });
     const result = spawnSync(
@@ -370,7 +375,7 @@ it("built npm failure restores scaffold and unpublished registry version never f
   );
   expect(unavailable.status).toBe(1);
   expect(unavailable.stderr).toContain(
-    "@cortexmemory/sdk@0.39.0 registry release unavailable",
+    "@cortexmemory/sdk@0.50.0 registry release unavailable",
   );
   expect(unavailable.stderr).toContain("No older SDK fallback");
   expect(fs.existsSync(directory)).toBe(false);
@@ -378,7 +383,7 @@ it("built npm failure restores scaffold and unpublished registry version never f
 
 it.each([
   {"@cortexmemory/sdk":{name:"@cortexmemory/sdk",version:"0.37.0",filename:"sdk.tgz"}},
-  {"@cortexmemory/sdk":{name:"@cortexmemory/sdk",version:"0.39.0",filename:"../escape.tgz"}},
+  {"@cortexmemory/sdk":{name:"@cortexmemory/sdk",version:"0.50.0",filename:"../escape.tgz"}},
 ])("built registry-source selection rejects substituted npm pack metadata before archive/install/backend writes: %j",packed=>{
   const suffix=packed["@cortexmemory/sdk"].version+packed["@cortexmemory/sdk"].filename.replace(/[^A-Za-z0-9]/g,""),bin=path.join(root,"pack-refusal-"+suffix),host=path.join(root,"pack-host-"+suffix);
   fs.mkdirSync(bin);fs.mkdirSync(host);

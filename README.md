@@ -11,14 +11,14 @@ The backend runtime is under active implementation. The continuation's current
 acceptance and service gaps are recorded in
 [_goals/convex-backend-runtime-2026-10-02/qa/completion-current.json](https://github.com/SaintNick1214/Project-Cortex/blob/dev/_goals/convex-backend-runtime-2026-10-02/qa/completion-current.json).
 An unavailable required capability does not establish functional completion.
-This branch has not been released or deployed to production.
+Package publication and updates to an existing Convex deployment are separate steps.
 
 ## Package and application versions
 
-This checkout declares **0.39.0** for the SDK, CLI and AI provider. Application sources
-declare **1.4.0**; the independent `@cortexmemory/templates` catalog declares **1.3.0**.
-These source versions do not establish registry publication or installed compatibility.
-Use matching released packages, or matching local archives for this unpublished branch.
+The SDK, CLI and Vercel AI provider target **0.50.0**. The CLI uses
+`@cortexmemory/templates@2.0.0` for the **1.6.0** Basic, Chat SDK and
+Vercel AI quickstart apps. Keep CLI 0.39 projects on the 1.x catalog.
+See the [release notes](CHANGELOG.md) for recall options and export limitations.
 
 SDK/backend upgrades and application-template upgrades use separate channels. CLI build
 compiles its code without copying application sources. Catalog payloads have explicit

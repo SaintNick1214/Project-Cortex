@@ -235,6 +235,9 @@ export interface EmbeddingConfig {
  * Cortex SDK configuration
  */
 export interface CortexConfig {
+  /** Optional host-owned ranker, used only by recall requests that opt in. */
+  recallReranker?: import("./domain/recall-reranking.js").RecallReranker;
+
   /** Convex deployment URL */
   convexUrl: string;
 
@@ -693,6 +696,7 @@ export class Cortex {
         embedding: this.embeddingConfig, // Pass embedding config for auto semantic search
         authContext: this.authContext, // Pass authContext for tenant isolation
         graphSyncPolicy: graphPolicy,
+        recallReranker: config.recallReranker,
       },
     );
 
@@ -949,5 +953,8 @@ export { AgentRegistryWriteReceiptError, AgentRegistryCapabilityError, AgentRegi
 export type { AgentRegistryWriteReceipt, AgentRegistryScope } from "./agents";
 export { AssetCapabilityUnavailableError } from "./assets/errors";
 
+export { createOpenAIDecisionsReranker, OPENAI_DECISIONS_RECALL_MODEL, OPENAI_DECISIONS_RECALL_POLICY } from "./reranking/openai-decisions.js";
+export type { OpenAIDecisionsRerankerOptions } from "./reranking/openai-decisions.js";
+export type { RecallReranker, RecallRerankOption, RecallRerankTrace, RecallRerankCandidate } from "./domain/recall-reranking.js";
 export type { MemoryEffort, MemoryEffortRequest, MemoryEffortPolicyV1, EffectiveMemoryEffortPolicy, MemoryEffortTrace, MemoryEffortStopReason } from "./domain/memory-effort.js";
 export { MEMORY_EFFORT_POLICY_V1, normalizeMemoryEffortRequest, resolveMemoryEffortPolicy } from "./domain/memory-effort.js";

@@ -3,6 +3,7 @@ import { pathToFileURL } from "node:url";
 import { ConvexHttpClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
 import { fixturePlan } from "./runtime-fixtures.mjs";
+import { isDisposableUrl } from "./disposable-deployments.ts";
 
 const fail = code => { throw new Error(code); };
 const registryHash = "5152bd0c3f8e35907c2d57c0a3467e2450e8db0dfb5174c552024c954554a515";
@@ -36,8 +37,7 @@ export function remoteAgentConfiguration(env) {
     claims = JSON.parse(Buffer.from(token.split(".")[1], "base64url"));
   } catch { fail("CI_REMOTE_FIXTURE_REQUIRED"); }
   const url = env.CONVEX_URL;
-  if (!Array.isArray(allowed) || !allowed.some(name => typeof name === "string" && /^[a-z][a-z0-9-]{2,80}$/.test(name)
-    && url === `https://${name}.convex.cloud`)) fail("CI_REMOTE_TARGET_NOT_APPROVED");
+  if (!isDisposableUrl(allowed, url)) fail("CI_REMOTE_TARGET_NOT_APPROVED");
   if (fixture.version !== 1 || fixture.kind !== "sdk" || fixture.runId !== plan.runId
     || fixture.tenantId !== plan.tenantId || fixture.memorySpaceId !== plan.memorySpaceId || fixture.deploymentUrl !== url
     || fixture.issuer !== plan.issuer || fixture.audience !== plan.audience

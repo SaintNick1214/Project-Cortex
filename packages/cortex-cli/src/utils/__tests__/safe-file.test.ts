@@ -50,7 +50,7 @@ it("a backend path swapped after path preflight refuses a symlink instead of rea
   expect(fs.readFileSync(path.join(root, "foreign.json"), "utf8")).toBe("foreign sentinel");
 });
 it("a pinned Convex manifest swapped after path preflight refuses before selecting a binary", () => {
-  const target = file("node_modules/convex/package.json", '{"name":"convex","version":"1.46.0","bin":"bin.js"}');
+  const target = file("node_modules/convex/package.json", '{"name":"convex","version":"1.51.2","bin":"bin.js"}');
   file("node_modules/convex/bin.js", "selected"); const original = fs.openSync;
   jest.spyOn(fs, "openSync").mockImplementation((name, flags, mode) => {
     if (String(name) === target) swapToLink(target);

@@ -52,6 +52,29 @@ function contextSheddingFixture(){
  const question=(i:number)=>({key:`source:q${i}`,item:{type:'memory' as const,id:`q${i}`,content:'What is my favorite fruit?',score:1.000000238418579,source:'vector' as const},lineage:apricot.lineage});
  return {apricotNode,plumNode,question,seeds:[apricotNode,question(0),question(1)],policy:{...resolveMemoryEffortPolicy({effort:'fast'}),maxContextTokens:500}};
 }
+it('recovers ranked depth-one evidence when the first adjacency exhausts the discovery budget',async()=>{
+ const f=contextSheddingFixture(),expanded:string[]=[];
+ const seeds=[...f.seeds,f.question(0),f.question(2)];
+ const policy={...f.policy,maxWork:20,maxEntries:4,maxContextTokens:4096};
+ let profile:Parameters<NonNullable<Parameters<typeof traverseMemoryEvidence>[0]['profile']>>[0]|undefined;
+ const run=(retain:boolean)=>{expanded.length=0;return traverseMemoryEvidence({seeds,policy,now:()=>0,
+   ...(retain?{retainValidatedSeedPrefixOnWork:true as const}:{}),profile:value=>{profile=value;},
+   expand:async(node,cursor,limit)=>{
+     expanded.push(node.key);
+     return {edges:cursor?[]:[{node:f.plumNode,relationship:'exact-entity'}],cursor:cursor?'next':'first',work:Math.min(limit,8)};
+   },
+ });};
+ const baseline=await run(false);
+ expect(baseline.nodes.map(node=>node.key)).toEqual(['fact:apricot','fact:plum']);
+ const recovered=await run(true);
+ expect(recovered.nodes.map(node=>node.key)).toEqual(['fact:apricot','fact:plum','source:q0','source:q1']);
+ expect(recovered.nodes.find(node=>node.key==='fact:plum')?.path).toEqual(['fact:apricot','fact:plum']);
+ expect(recovered.nodes.find(node=>node.key==='source:q1')?.path).toEqual(['source:q1']);
+ expect(expanded).toEqual(['fact:apricot','fact:apricot']);
+ expect(profile).toMatchObject({queuedSeeds:4,duplicateSeeds:1,seedWork:5,expansionWork:15,
+   expansionParents:1,maxPagesPerParent:2,selectedBeforeSeedRecovery:1});
+ expect(recovered.trace.stopReasons).toContain('work');
+});
 it('LP-2 replaces question entries after input shedding and queue exhaustion when both literal facts fit490of500',async()=>{
  const f=contextSheddingFixture(),expanded:string[]=[];
  const result=await traverseMemoryEvidence({seeds:f.seeds,policy:f.policy,now:()=>0,expand:async node=>{expanded.push(node.key);return {edges:node.key==='fact:apricot'?[{node:f.plumNode,relationship:'exact-entity' as const},{node:f.question(2),relationship:'supporting-source' as const}]:[],cursor:null};}});

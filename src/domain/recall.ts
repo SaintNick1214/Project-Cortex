@@ -343,7 +343,12 @@ function formatRelativeTime(timestamp: number, now: number, clock: DomainClock):
 /**
  * Format a single fact with temporal and supersession metadata for LLM context
  */
-function formatFactForLLM(item: RecallItem, now: number, clock: DomainClock): string {
+type RecallContextItem = Pick<RecallItem, "type" | "content"> & {
+  fact?: Readonly<Partial<Pick<FactRecord, "confidence" | "validFrom" | "createdAt" | "supersededBy" | "supersedes" | "validUntil">>>
+    | Readonly<Record<string, unknown>>;
+  memory?: Readonly<Pick<MemoryEntry, "messageRole">> | Readonly<Record<string, unknown>>;
+};
+function formatFactForLLM(item: RecallContextItem, now: number, clock: DomainClock): string {
   const fact = item.fact;
   if (!fact) {
     return `- ${item.content}`;
@@ -358,12 +363,12 @@ function formatFactForLLM(item: RecallItem, now: number, clock: DomainClock): st
   const metadata: string[] = [];
 
   // Confidence
-  metadata.push(`confidence: ${fact.confidence}%`);
+  if (typeof fact.confidence === "number") metadata.push(`confidence: ${fact.confidence}%`);
 
   // Temporal info - when was this fact established
-  if (fact.validFrom) {
+  if (typeof fact.validFrom === "number" && fact.validFrom) {
     metadata.push(`established: ${formatRelativeTime(fact.validFrom, now, clock)}`);
-  } else if (fact.createdAt) {
+  } else if (typeof fact.createdAt === "number" && fact.createdAt) {
     metadata.push(`recorded: ${formatRelativeTime(fact.createdAt, now, clock)}`);
   }
 
@@ -377,7 +382,7 @@ function formatFactForLLM(item: RecallItem, now: number, clock: DomainClock): st
   }
 
   // Validity window
-  if (fact.validUntil) {
+  if (typeof fact.validUntil === "number" && fact.validUntil) {
     if (fact.validUntil < now) {
       metadata.push("⚠️ EXPIRED");
     } else {
@@ -385,7 +390,7 @@ function formatFactForLLM(item: RecallItem, now: number, clock: DomainClock): st
     }
   }
 
-  return `${parts.join("")} (${metadata.join(", ")})`;
+  return metadata.length ? `${parts.join("")} (${metadata.join(", ")})` : parts.join("");
 }
 
 /**
@@ -408,7 +413,7 @@ function formatFactForLLM(item: RecallItem, now: number, clock: DomainClock): st
  * [agent]: I'll remember that!
  * ```
  */
-export function formatForLLM(items: RecallItem[], clock: DomainClock): string {
+export function formatForLLM(items: readonly RecallContextItem[], clock: DomainClock): string {
   const now = clock.now();
   const facts = items.filter((i) => i.type === "fact");
   const memories = items.filter((i) => i.type === "memory");
@@ -436,7 +441,7 @@ Facts marked "⚠️ SUPERSEDED" have been replaced - do not use outdated inform
   // Memories/conversation section
   if (memories.length > 0) {
     const memoryLines = memories.map((item) => {
-      const role = item.memory?.messageRole || "unknown";
+      const role = typeof item.memory?.messageRole === "string" && item.memory.messageRole ? item.memory.messageRole : "unknown";
       return `[${role}]: ${item.content}`;
     });
     sections.push(`### Conversation History\n${memoryLines.join("\n")}`);

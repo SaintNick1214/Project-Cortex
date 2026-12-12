@@ -16,6 +16,11 @@ import {rememberInput,rememberResult} from './remember.js';
 import type {RuntimeRememberInput,RuntimeRememberResult} from './types.js';
 import type { ContentSubmitV1, RuntimeContentJobV1 } from "../domain/content.js";
 import { probeAuthenticationDenial } from "./authentication-denial.js";
+import { formatForLLM } from "../domain/recall.js";
+import { RECALL_RERANK_DEFAULTS, recallEvidenceTimestamp, recallRerankPlan, rerankRecallCandidates } from "../domain/recall-reranking.js";
+import type { RecallReranker } from "../domain/recall-reranking.js";
+import { packSourceRecall } from "../domain/source-first-recall.js";
+import { resolveMemoryEffortPolicy } from "../domain/memory-effort.js";
 
 export type RuntimeClientPort = Pick<ConvexClient, "setAuth" | "query" | "mutation" | "action" | "onUpdate" | "close">;
 /** Metadata only, timed with this client's monotonic clock. RPC end/failed describe
@@ -27,6 +32,8 @@ export interface RuntimeLatencyEvent {
 }
 export interface CortexRuntimeClientOptions {
   deploymentUrl: string; fetchToken: AuthTokenFetcher; scope?: Partial<RuntimeScope>;
+  /** Host-owned scorer, invoked only for an opted-in recall. Never put an API key in a browser. */
+  recallReranker?: RecallReranker;
   /** Explicit owned HTTP-action origin. Tokens are never forwarded to redirects or storage URLs. */
   assetHttpUrl?: string;
   /** Standard HTTP port for assets and the denial-only auth check. Supplying this
@@ -458,9 +465,39 @@ export class CortexRuntimeClient {
     return value;
   }
   async recall(input: RuntimeRecallRequest): Promise<RuntimeRecallResult> {
-    const normalized=recallRequest(input);
-    const { result } = await this.inSession(current => this.action(refs.recall, { tenantId: current.tenantId, memorySpaceId: current.memorySpaceId, ...normalized }),normalized.memory?.effort==="max"?30000:12000);
-    const value=recallResult(result); this.trackDelivery(value.deliveryExpiresAt); return value;
+    const { rerank, ...normalized } = recallRequest(input);
+    const plan = recallRerankPlan(rerank, Math.min(normalized.limit ?? RECALL_RERANK_DEFAULTS.limit, normalized.memory?.maxEntries ?? Infinity));
+    const reranker = this.options.recallReranker;
+    if (plan && !reranker) invalid("CAPABILITY_UNAVAILABLE");
+    const request = plan && plan.limit > 0 ? {
+      ...normalized, limit: plan.candidateLimit,
+      memory: { ...normalized.memory, effort: normalized.memory?.effort ?? "max" as const, maxEntries: plan.candidateLimit },
+    } : normalized;
+    const epoch = this.generation;
+    const { current, result } = await this.inSession(session => this.action(refs.recall, {
+      tenantId: session.tenantId, memorySpaceId: session.memorySpaceId, ...request,
+    }), request.memory?.effort === "max" ? 30000 : 12000);
+    const value = recallResult(result);
+    this.trackDelivery(value.deliveryExpiresAt);
+    if (Boolean(normalized.sourceFirst) !== Boolean(value.sourceRecall)) invalid("INVALID_RESPONSE");
+    const sourceBudget = value.memoryEffort?.maxContextTokens ?? resolveMemoryEffortPolicy(normalized.memory).maxContextTokens;
+    if (!plan || !reranker) return value.sourceRecall ? { ...value, ...packSourceRecall(value.items, sourceBudget) } : value;
+    const selected = await rerankRecallCandidates(value.items, normalized.text, plan, reranker, item => ({
+      text: item.content,
+      role: typeof item.memory?.messageRole === "string" ? item.memory.messageRole : undefined,
+      timestamp: recallEvidenceTimestamp(item.fact?.validFrom ?? item.fact?.createdAt ?? item.memory?.createdAt),
+    }), new Date().toISOString());
+    if (selected.trace.status !== "skipped") {
+      try {
+        const after = await this.session();
+        if (epoch !== this.generation || !sameScope(current, after) || current.principalId !== after.principalId) invalid("SESSION_CHANGED");
+        this.trackDelivery(value.deliveryExpiresAt);
+      } catch (error) { throw new CortexRuntimeError(runtimeError(error).code, "uncertain"); }
+    }
+    if (value.sourceRecall) return { ...value, ...packSourceRecall(selected.items, sourceBudget), rerank: selected.trace };
+    const context = selected.items.length === value.items.length
+      ? value.context : formatForLLM(selected.items, { now: () => Date.now() });
+    return { ...value, items: selected.items, context, rerank: selected.trace };
   }
   /** One canonical capture receipt; pending indexing is not immediate facts/vectors. */
   async remember(input:RuntimeRememberInput):Promise<RuntimeRememberResult> {

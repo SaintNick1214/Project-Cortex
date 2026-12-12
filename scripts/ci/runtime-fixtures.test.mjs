@@ -47,9 +47,18 @@ test("issued JWT has a verifiable RS256 signature and exact issuer/audience/subj
   assert.equal(authConfigSource(env).includes("PRIVATE KEY"), false);
 });
 
-test("refuses weak keys and invalid token clocks", () => {
-  const weak = generateKeyPairSync("rsa", { modulusLength: 1024 });
-  assert.throws(() => publicJwks({ ...valid(), CORTEX_CI_AUTH_PRIVATE_KEY: weak.privateKey.export({ type: "pkcs8", format: "pem" }) }), /CI_FIXTURE_RSA_KEY_INVALID/);
+test("refuses RSA keys below 2048 bits without generating a weak key", t => {
+  const env = valid();
+  // Simulate the boundary on the next private-key inspection only.
+  const details = t.mock.getter(Object.getPrototypeOf(keys.privateKey), "asymmetricKeyDetails",
+    () => ({ modulusLength: 2047 }), { times: 1 });
+  assert.throws(() => publicJwks(env), /CI_FIXTURE_RSA_KEY_INVALID/);
+  assert.equal(details.mock.callCount(), 1);
+  assert.equal(keys.privateKey.asymmetricKeyDetails.modulusLength, 2048);
+  assert.equal(publicJwks(env).keys[0].alg, "RS256");
+});
+
+test("refuses invalid token clocks", () => {
   assert.throws(() => issueFixtureToken(valid(), "sdk", "owner", NaN), /CI_FIXTURE_TOKEN_TIME_INVALID/);
 });
 
@@ -66,7 +75,7 @@ test("writes only public auth into the exact functions directory and preserves p
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test("operator rejects production before spawning and invokes only the pinned internal CLI endpoint", async () => {
+test("operator rejects undeclared prod slots before spawning and uses only pinned internal functions", async () => {
   let calls = 0;
   const run = async (_node, args, options) => {
     calls++; assert.deepEqual(args.slice(1), ["run", "runtimeAuth:deleteScope", '{"tenantId":"owned"}', "--url", valid().CONVEX_URL]);
@@ -74,12 +83,48 @@ test("operator rejects production before spawning and invokes only the pinned in
     assert.equal(Object.hasOwn(options.env, "CORTEX_CI_AUTH_PRIVATE_KEY"), false);
     return { stdout: "null" };
   };
-  assert.throws(() => operator({ ...valid(), CONVEX_DEPLOY_KEY_CLI: "prod:owned-cli-456|synthetic-secret" }, "sdk", "/repo", run), /CI_REQUIRES_DEVELOPMENT_DEPLOYMENT_KEY/);
+  assert.throws(() => operator({ ...valid(), CONVEX_DEPLOY_KEY_CLI: "prod:owned-cli-456|synthetic-secret" }, "sdk", "/repo", run), /CI_TARGET_TYPE_NOT_APPROVED/);
   assert.equal(calls, 0);
   const call = operator(valid(), "sdk", "/repo", run);
   await assert.rejects(call("admin:clearTable", {}), /CI_FIXTURE_OPERATOR_FUNCTION_DENIED/);
   assert.equal(await call("runtimeAuth:deleteScope", { tenantId: "owned" }), null);
   assert.equal(calls, 1);
+});
+
+test("mixed disposable slots preserve each original key and class during scoped retirement", async () => {
+  const env = { ...valid(), CORTEX_CI_DISPOSABLE_DEPLOYMENTS: '["prod:owned-sdk-123","owned-cli-456"]',
+    CONVEX_DEPLOY_KEY: "prod:owned-sdk-123|synthetic-secret" };
+  for (const [kind, suffix, target] of [["sdk", "", "prod:owned-sdk-123"], ["cli", "_CLI", "dev:owned-cli-456"]]) {
+    const url = env[`CONVEX_URL${suffix}`];
+    let calls = 0;
+    const call = operator(env, kind, "/repo", async (_node, args, opts) => {
+      calls++;
+      assert.equal(args[2], "runtimeAuth:deleteScope");
+      assert.deepEqual(args.slice(-2), ["--url", url]);
+      assert.equal(opts.env.CONVEX_DEPLOYMENT, target);
+      assert.equal(opts.env.CONVEX_DEPLOY_KEY, env[`CONVEX_DEPLOY_KEY${suffix}`]);
+      assert.equal(opts.env.CONVEX_URL, url);
+      assert.equal(Object.hasOwn(opts.env, "CORTEX_CI_AUTH_PRIVATE_KEY"), false);
+      return { stdout: "null" };
+    });
+    const result = await retireFixtures(env, kind, call);
+    assert.equal(calls, 2);
+    assert.equal(result.globalPurge, false);
+    assert.equal(result.physicalRowDeletion, false);
+    const consumer = fixtureEnvironment({ ...env, CONVEX_DEPLOY_KEY: undefined, CONVEX_DEPLOY_KEY_CLI: undefined }, kind);
+    assert.equal(consumer.CONVEX_URL, url);
+    assert.equal(Object.hasOwn(consumer, "CONVEX_DEPLOY_KEY"), false);
+  }
+});
+
+test("withdrawing typed approval stops an existing operator before the next call", async () => {
+  const env = { ...valid(), CORTEX_CI_DISPOSABLE_DEPLOYMENTS: '["prod:owned-sdk-123","owned-cli-456"]',
+    CONVEX_DEPLOY_KEY: "prod:owned-sdk-123|synthetic-secret" };
+  let called = false;
+  const call = operator(env, "sdk", "/repo", async () => { called = true; });
+  env.CORTEX_CI_DISPOSABLE_DEPLOYMENTS = valid().CORTEX_CI_DISPOSABLE_DEPLOYMENTS;
+  await assert.rejects(call("runtimeAuth:deleteScope", {}), /CI_TARGET_TYPE_NOT_APPROVED/);
+  assert.equal(called, false);
 });
 
 test("changed target selectors fail before dispatch", async () => {

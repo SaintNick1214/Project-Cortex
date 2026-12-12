@@ -58,8 +58,8 @@ bounded termination and a five-second escalation window.
 Do not cancel an active shared lifecycle to accelerate another candidate.
 
 Managed runs use GitHub's larger pending queue and refuse stale candidates before
-shared preparation. Development keys must match two distinct allowlisted disposable
-deployment URLs before writing auth configuration or deploying. Consumers receive
+shared preparation. Both keys must match distinct approved disposable deployments
+by type, name and exact URL before writing auth configuration or deploying. Consumers receive
 scoped verified-host JWTs and no deployment keys. Backend model policy is installed
 from the pinned qualified manifest; consumers carry no application inference keys.
 Both target retirements run independently after failures or cancellation, and their
@@ -83,6 +83,56 @@ the environment output flag reaches the fixture script without native preloading
 
 Functional sparse checkouts omit captured `_goals` and `work` files. Their source
 evidence is preserved. Security scanning retains its full Git history.
+
+## Troubleshooting disposable CI targets
+
+In **Settings → Secrets and variables → Actions**, use these repository secrets
+for two distinct deployments dedicated to disposable CI. The workflow deploys
+candidate code and test auth, installs model policy, provisions test identities
+and retires their scopes. Never use a live application or customer deployment.
+
+| Role | Deploy key | Deployment URL |
+| --- | --- | --- |
+| SDK | `CORTEX_CI_CONVEX_DEPLOY_KEY` | `CORTEX_CI_CONVEX_URL` |
+| CLI | `CORTEX_CI_CONVEX_DEPLOY_KEY_CLI` | `CORTEX_CI_CONVEX_URL_CLI` |
+
+Use the `CORTEX_CI_DISPOSABLE_DEPLOYMENTS` repository variable for a JSON array
+of 2 to 16 unique deployment names. A bare name or `dev:<name>` authorizes
+only a development deployment. A `prod:` key requires an exact `prod:<name>`
+entry for a disposable slot in a dedicated CI project. A bare entry never
+authorizes that class. Duplicate names across classes are rejected.
+
+For example, `["prod:owned-sdk-123","owned-cli-456"]` allows a disposable
+prod-class SDK deployment and a dev-class CLI deployment. Use the generated
+deployment names from the cloud URLs. Keep keys, tokens and URLs out of the
+variable. Two [named development deployments](https://docs.convex.dev/production/multiple-deployments)
+in the same project also work.
+
+Copy each original [deployment key](https://docs.convex.dev/cli/deploy-key-types)
+without an assignment, quotes or whitespace. Never edit its prefix or print it
+for debugging. Each URL must equal `https://<deployment-name>.convex.cloud`
+without a trailing slash or a deployment type.
+
+The [setup check](../scripts/ci/verify-disposable-targets.mjs) validates the
+allowlist, then checks SDK before CLI. It stops at the first error.
+
+- `CI_REQUIRES_DEPLOYMENT_KEY` names the role. `MISSING` means absent
+  or empty. `FORMAT` means the supplied value failed deployment key syntax.
+- `CI_TARGET_NOT_APPROVED_DISPOSABLE` means the deployment name is outside the
+  allowlist. `CI_TARGET_TYPE_NOT_APPROVED` means the key class conflicts with
+  the entry. `CI_DEPLOYMENT_URL_MISMATCH` means the exact URL check failed.
+- `CI_REQUIRES_ISOLATED_SDK_AND_CLI_TARGETS` means both roles select the same
+  deployment. Use a different deployment and its matching key and URL for one role.
+
+A passing check confirms target selection only. Check the SDK and CLI deploy
+steps separately for authentication failures. Both cleanup steps run the same
+check before contacting either deployment, so one invalid setting can block both.
+
+If a rerun repeats an error after a correction, check the repository entry's
+update time. [GitHub reads repository secrets when a run is queued](https://docs.github.com/en/actions/reference/security/secrets).
+On the next push to a trusted, ready PR with managed changes, verify a **new run
+ID** and the expected head SHA before comparing setup results. A higher attempt
+number on the old run alone cannot confirm which value was used.
 
 ## Security outcomes
 

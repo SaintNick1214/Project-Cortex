@@ -11,7 +11,7 @@ import { planTemplateBackend, isCanonicalTemplate } from "../template-backend.js
 import { normalizeGraphOptions, type GraphOptions } from "../graph/contract.js";
 import type { GraphServiceOptions } from "../graph/service.js";
 import { TemplateError } from "./contract.js";
-import { readTemplateBackendCandidate } from "./resolver.js";
+import { readTemplateBackendCandidate, templateRuntimeVersions } from "./resolver.js";
 import { runTemplateProcess } from "./runtime.js";
 import type { PreparedTemplate, PreparedTemplateUpdate, TemplateIntegration } from "./service.js";
 
@@ -54,7 +54,7 @@ export async function prepareTemplateIntegration(prepared:PreparedTemplate,optio
     await setupGraph(prepared.directory,{...options,...selectedGraph,dryRun:true});
   }
   if(!backend && normalized.provider==="none")return undefined;
-  const summary={projectPath:prepared.directory,dryRun:options.dryRun===true,sdkVersion:backend?.ownership.sdk.version,convexVersion:"1.46.0",packageManager:prepared.baseline.identity.manager,deployment:options.deploy===true ? "anonymous-local":"staged",functions:backend?.functions,additions:backend?.additions,updates:backend?.updates,conflicts:backend?.conflicts,writes:Object.keys(prepared.baseline.files)};
+  const summary={projectPath:prepared.directory,dryRun:options.dryRun===true,sdkVersion:backend?.ownership.sdk.version,convexVersion:templateRuntimeVersions.convex,packageManager:prepared.baseline.identity.manager,deployment:options.deploy===true ? "anonymous-local":"staged",functions:backend?.functions,additions:backend?.additions,updates:backend?.updates,conflicts:backend?.conflicts,writes:Object.keys(prepared.baseline.files)};
   return {summary,preflight:async()=>({apply:async()=>{
     // The payload apply publishes the same prospective bytes, then the existing second-pass
     // checks protect app dependencies/SDK source/config before any backend mutation.
@@ -64,7 +64,7 @@ export async function prepareTemplateIntegration(prepared:PreparedTemplate,optio
       if(!options.local)throw new TemplateError("TEMPLATE_LOCAL_SELECTION_REQUIRED");
       const native=path.join(prepared.directory,"node_modules/convex/bin/main.js");
       const manifest=JSON.parse(await fs.readFile(path.join(prepared.directory,"node_modules/convex/package.json"),"utf8"));
-      if(manifest.version!=="1.46.0")throw new TemplateError("TEMPLATE_CONVEX_VERSION_MISMATCH");
+      if(manifest.version!==templateRuntimeVersions.convex)throw new TemplateError("TEMPLATE_CONVEX_VERSION_MISMATCH");
       const env=Object.fromEntries(Object.entries(process.env).filter(([key])=>!key.startsWith("CONVEX_") && !key.startsWith("CORTEX_")));env.CONVEX_AGENT_MODE="anonymous";
       const result=await runTemplateProcess(process.execPath,[native,"dev","--once","--typecheck","enable"],prepared.directory,env);
       if(result.exitCode!==0)throw new TemplateError("TEMPLATE_NATIVE_SETUP_FAILED_OR_UNKNOWN");deployment="anonymous-local";

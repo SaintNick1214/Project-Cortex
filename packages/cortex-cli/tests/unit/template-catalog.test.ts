@@ -66,7 +66,7 @@ function catalog(
         schemaVersion: 1,
         apiVersion: 1,
         provenance: "canonical/basic@1.1.0",
-        compatibility: { sdk: "^0.39.0", convex: "1.46.0" },
+        compatibility: { sdk: "^0.50.0", convex: "1.51.2" },
         envNames: ["CONVEX_URL"],
         envExamples: [".env.local.example"],
         backend,
@@ -87,7 +87,7 @@ const app = (text = "old") => ({
     name: "{{PROJECT_NAME}}",
     version: "1.1.0",
     private: true,
-    dependencies: { "@cortexmemory/sdk": "^0.39.0", convex: "1.46.0" },
+    dependencies: { "@cortexmemory/sdk": "^0.50.0", convex: "1.51.2" },
     scripts: { start: "node src/main.js" },
   }),
   "src/main.js": text,
@@ -120,7 +120,7 @@ async function fixture(
 }
 it("mixed epochs verify all bytes and prepare the newest compatible release while old selections refuse", async () => {
   const older = app("older");
-  older["package.json"] = JSON.stringify({ ...JSON.parse(older["package.json"]), dependencies: { "@cortexmemory/sdk": "^0.38.0", convex: "1.46.0" } });
+  older["package.json"] = JSON.stringify({ ...JSON.parse(older["package.json"]), dependencies: { "@cortexmemory/sdk": "^0.38.0", convex: "1.51.2" } });
   const r = await fixture(older, "1.2.0");
   const newFiles = app("newer");
   newFiles["package.json"] = JSON.stringify({ ...JSON.parse(newFiles["package.json"]), version: "1.10.0" });
@@ -379,9 +379,11 @@ describe("verified offline catalog resolution", () => {
   it.each([
     ["0.38.1", "^0.38.0", true],
     ["0.39.0", "^0.38.0", false],
-    ["1.46.0", ">=1.31.6 <2.0.0", true],
+    ["0.50.0", "^0.39.0", false],
+    ["0.50.0", "^0.50.0", true],
+    ["1.51.2", ">=1.31.6 <2.0.0", true],
     ["1.30.0", ">=1.31.6", false],
-    ["1.46.0", "latest", false],
+    ["1.51.2", "latest", false],
   ] as const)("matches stable compatibility %s %s => %s", (v, r, e) =>
     expect(satisfiesTemplateRange(v, r)).toBe(e),
   );
@@ -464,9 +466,9 @@ describe("ownership orchestration and command outcomes", () => {
     ).rejects.toThrow("TEMPLATE_DESTINATION_EXISTS");
     expect(await snapshot(target)).toEqual(before);
   });
-  it.each(["0.39.0", "0.38.0"])("explicit %s candidates validate identity/capability/version and rendered bytes record the actual override", async version => {
+  it.each(["0.50.0", "0.39.0", "0.38.0"])("explicit %s candidates validate identity/capability/version and rendered bytes record the actual override", async version => {
     const data = app(), range = "^" + version;
-    data["package.json"] = JSON.stringify({ ...JSON.parse(data["package.json"]), dependencies: { "@cortexmemory/sdk": range, convex: "1.46.0" } });
+    data["package.json"] = JSON.stringify({ ...JSON.parse(data["package.json"]), dependencies: { "@cortexmemory/sdk": range, convex: "1.51.2" } });
     const source = await fixture(data), candidate = await root();
     const metadata = JSON.parse(await fs.readFile(path.join(source, "catalog.json"), "utf8")) as TemplateCatalog;
     metadata.templates[0].compatibility.sdk = range;
@@ -1095,12 +1097,12 @@ describe("final runtime dependency compatibility", () => {
     ["@cortexmemory/vercel-ai-provider", "^0.36.0"], ["@cortexmemory/vercel-ai-provider", null],
   ] as const)("unchanged upstream cannot retain incompatible or deleted %s (%s) on update/repeated init", async (name,spec) => {
     const data=app(),manifest=JSON.parse(data["package.json"]);
-    if(name.includes("provider")) manifest.dependencies[name]="^0.39.0";
+    if(name.includes("provider")) manifest.dependencies[name]="^0.50.0";
     data["package.json"]=JSON.stringify(manifest);
     const a=await fixture(data),b=await fixture(data,"1.2.0");
     if(name.includes("provider"))for(const source of [a,b]) {
       const file=path.join(source,"catalog.json"),value=JSON.parse(await fs.readFile(file,"utf8"));
-      value.templates[0].compatibility.provider="^0.39.0";await fs.writeFile(file,JSON.stringify(value));
+      value.templates[0].compatibility.provider="^0.50.0";await fs.writeFile(file,JSON.stringify(value));
     }
     const target=path.join(await root(),"app");await applyPreparedTemplateInit(await prepareTemplateInit(target,"basic",{templatesPackage:a}));
     const file=path.join(target,"package.json"),local=JSON.parse(await fs.readFile(file,"utf8"));
@@ -1119,11 +1121,11 @@ describe("final runtime dependency compatibility", () => {
     const a=await fixture(),b=await fixture(app(),"1.2.0"),target=path.join(await root(),"app");
     await applyPreparedTemplateInit(await prepareTemplateInit(target,"basic",{templatesPackage:a}));
     const file=path.join(target,"package.json"),local=JSON.parse(await fs.readFile(file,"utf8"));
-    local.dependencies["@cortexmemory/sdk"]="~0.39.0";local.dependencies.unrelated="^0.1.0";
+    local.dependencies["@cortexmemory/sdk"]="~0.50.0";local.dependencies.unrelated="^0.1.0";
     await fs.writeFile(file,JSON.stringify(local));
     const prepared=await prepareTemplateUpdate(target,{templatesPackage:b,to:"1.2.0"});expect(prepared.plan.conflicts).toEqual([]);
     await applyPreparedTemplateUpdate(prepared);const result=JSON.parse(await fs.readFile(file,"utf8"));
-    expect(result.dependencies["@cortexmemory/sdk"]).toBe("~0.39.0");expect(result.dependencies.unrelated).toBe("^0.1.0");
+    expect(result.dependencies["@cortexmemory/sdk"]).toBe("~0.50.0");expect(result.dependencies.unrelated).toBe("^0.1.0");
     expect((await prepareTemplateInit(target,"basic",{templatesPackage:b})).existingPlan?.changes).toEqual([]);
   });
 });

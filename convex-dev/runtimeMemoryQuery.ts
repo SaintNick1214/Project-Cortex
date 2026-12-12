@@ -1,8 +1,8 @@
 import { proveDirectFactLookup, directFactLookupSourceIds, directFactProofCompatible, directFactTraversalComplete, DIRECT_FACT_RECALL_ROUTE } from "../src/domain/memory-direct-recall";
-import type { DerivedFact } from "../src/domain/contracts";
+import type { DerivedFact, SourceLineage } from "../src/domain/contracts";
 import type { MemoryEffortRequest } from "../src/domain/memory-effort";
 import { resolveMemoryEffortPolicy,memoryEffortCandidateLimit } from "../src/domain/memory-effort";
-import { traverseConvexMemory,factEvidenceNode,sourceEvidenceNode,createMemoryRetrievalWorkClock } from "./runtimeMemoryTraversal";
+import { traverseConvexMemory,factEvidenceNode,sourceEvidenceNode,createMemoryRetrievalWorkClock,type RecallTraversalProfile } from "./runtimeMemoryTraversal";
 import { memoryEffortRequest } from "./runtimeMemorySchema";
 import { publicRecallBudgetRequest } from "./runtimeMemoryServices";
 /** Original public recall preparation in one fresh native snapshot. */
@@ -17,9 +17,12 @@ import {runtimeAuthorityReference} from './runtimeAuthSchema';
 import {createAuthorityReadScope,createMemorySourceReadScope,withNativeSnapshotReads} from './runtimeAuth';
 import {canonicalModelJson} from '../src/domain/model-policy';
 import {normalizeSourceText,semanticHash} from '../src/domain/profile';
-import {ConvexMemoryRepository,createActionMemoryRepository,memoryError,memoryScope,captureRecallVectors,captureRecallFact,vectorScopeKey,vectorOwnerScopeKey} from './runtimeMemoryRepository';
+import {ConvexMemoryRepository,createActionMemoryRepository,memoryError,memoryScope,readFactPages,captureRecallVectors,captureRecallFact,vectorScopeKey,vectorOwnerScopeKey} from './runtimeMemoryRepository';
 import type {MemoryDeliveryBindings} from './runtimeMemoryRepository';
-import {assertMemoryRequestId,completeRecallDelivery,vectorRecallItems} from './runtimeMemoryServices';
+import {assertMemoryRequestId,completeRecallDelivery,rankPublicRecallItems,vectorRecallItems} from './runtimeMemoryServices';
+import {sourceRecallWindows,assembleSourceWindows,readSourcePage} from './runtimeSourceRecall';
+import {benchmarkScope} from './runtimeBenchmarkAssertions';
+import {packSourceRecall} from '../src/domain/source-first-recall';
 import {validateModelEmbeddings} from '../src/domain/sources';
 import {LARGE_EMBEDDING_PROFILE} from '../src/domain/profile';
 import type {EmbeddingProfile} from '../src/domain/profile';
@@ -36,16 +39,16 @@ import {activeToolContext} from './runtimeAgent';
 import {mergeContextWitness} from '../src/domain/context-witness';
 import type {ContextSourceWitness,ContextSourcePermission} from '../src/domain/context-witness';
 import {utf8Bytes} from '../src/domain/transcript';
-type Input={text:string;requestId:string;limit:number;memory?:MemoryEffortRequest};
+type Input={text:string;requestId:string;limit:number;memory?:MemoryEffortRequest;sourceFirst?:true};
 type Args={reference:RuntimeAuthorityReference;runBudgetId:string;input:Input};
-const args={reference:runtimeAuthorityReference,runBudgetId:v.string(),input:v.object({text:v.string(),requestId:v.string(),limit:v.number(),memory:v.optional(memoryEffortRequest)})};
+const args={reference:runtimeAuthorityReference,runBudgetId:v.string(),input:v.object({text:v.string(),requestId:v.string(),limit:v.number(),memory:v.optional(memoryEffortRequest),sourceFirst:v.optional(v.literal(true))})};
 async function binding(ctx:Pick<QueryCtx,'db'|'runQuery'>,a:Args) {
   assertMemoryRequestId(a.input.requestId);const text=normalizeSourceText(a.input.text);
   if(!Number.isSafeInteger(a.input.limit)||a.input.limit<1||a.input.limit>100)memoryError('INVALID_INPUT','Limit must be between 1 and 100');
   const key=canonicalModelJson(['run',a.reference.tenantId,a.reference.memorySpaceId,a.reference.principalId,'embedding.query',a.input.requestId]);
   if(await semanticHash(key)!==a.runBudgetId)memoryError('POLICY_DENIED','Recall budget binding changed');
   const accounts=await ctx.db.query('runtimeBudgetAccounts').withIndex('by_run',q=>q.eq('runBudgetId',a.runBudgetId)).take(2);
-  if(accounts.length!==1||accounts[0].requestCanonical!==canonicalModelJson(publicRecallBudgetRequest(text,a.input.limit,a.input.memory)))memoryError('POLICY_DENIED','Recall request binding changed');
+  if(accounts.length!==1||accounts[0].requestCanonical!==canonicalModelJson(publicRecallBudgetRequest(text,a.input.limit,a.input.memory,a.input.sourceFirst)))memoryError('POLICY_DENIED','Recall request binding changed');
   const profile=await readCurrentEmbeddingProfile(ctx,a.reference,'embedding.query',a.runBudgetId);
   return await queryBinding(a,profile);
 }
@@ -111,7 +114,7 @@ const toolArgs={...args,tool:v.object({runId:v.string(),attemptNumber:v.number()
 async function currentRecallTool(ctx:QueryCtx,a:ToolRecallArgs) {
   const {parentOperationId,...attempt}=a.tool;
   const {current,op}=await activeToolContext(ctx,{...attempt,reference:a.reference});
-  if(current.snapshot.version!==8||op.toolName!=='memory_recall'||a.input.memory!==undefined||a.input.requestId!==op.operationId
+  if(current.snapshot.version!==8||op.toolName!=='memory_recall'||a.input.memory!==undefined||a.input.sourceFirst!==undefined||a.input.requestId!==op.operationId
     ||current.run.runBudgetId!==a.runBudgetId||!Number.isSafeInteger(a.input.limit)||a.input.limit<1||a.input.limit>10
     ||canonicalModelJson(JSON.parse(op.requestCanonical))!==canonicalModelJson({text:a.input.text,limit:a.input.limit}))memoryError('POLICY_DENIED','Tool recall binding changed');
   const models=await ctx.db.query('runtimeAgentOperations').withIndex('by_attempt',q=>q.eq('tenantId',current.run.tenantId)
@@ -223,45 +226,162 @@ export async function prepareRecallReadsHandler(nativeCtx:QueryCtx,a:ReadArgs) {
   return {resourceAccess:authority.resourceAccess};
 }
 export const prepareReads=internalQuery({args:readArgs,handler:prepareRecallReadsHandler});
-export async function readRecallMatchesHandler(nativeCtx:QueryCtx,a:ReadArgs&{hits:{id:Id<'runtimeMemoryVectors'>;score:number}[]},directFacts?:{facts:DerivedFact[];candidateWorkBound:boolean},inspectFact?:(fact:DerivedFact)=>void,workClock=createMemoryRetrievalWorkClock()) {
-  const ctx=createMemorySourceReadScope(nativeCtx),repository=readRepository(ctx,a);
-  const bindings:MemoryDeliveryBindings={sources:[],facts:[],vectors:[]};
-  const sourceCtx=withNativeSnapshotReads(nativeCtx,ctx);
-  // Isolated branches retain the original staged vector-first failure order;
-  // both reads run even when a peer fails, with no unowned late rejection.
-  const [vectorRead,factRead]=await Promise.allSettled([
-    Promise.resolve().then(async()=>{
-      const matches=await repository.hydrateVectors(a.hits,a.profile,a.runBudgetId),branch:MemoryDeliveryBindings={sources:[],facts:[],vectors:[]};
-      await captureRecallVectors(branch,matches,a.profile,{runBudgetId:a.runBudgetId});return {matches,bindings:branch};
-    }),
-    Promise.resolve().then(async()=>{
-      const candidates=directFacts??(a.input.memory===undefined?{facts:await repository.listFacts({limit:a.input.limit}),candidateWorkBound:false}:await repository.searchFactCandidates(a.input.text,directLimit(a.input))),facts=candidates.facts,branch:MemoryDeliveryBindings={sources:[],facts:[],vectors:[]};
-      for(const fact of facts)await captureRecallFact(branch,fact,
-        await new ConvexMemoryRepository(sourceCtx,a.reference,'read').getSource(fact.lineage.sourceId,directFacts?'canViewFacts':undefined));
-      await new ConvexMemoryRepository(nativeCtx,a.reference,'read').recheckAuthority();
-      return {facts,bindings:branch,candidateWorkBound:candidates.candidateWorkBound};
-    }),
-  ]);
-  if(vectorRead.status==='rejected')throw vectorRead.reason;
-  if(factRead.status==='rejected')throw factRead.reason;
-  const {matches}=vectorRead.value,{facts}=factRead.value;
-  for(const branch of [vectorRead.value.bindings,factRead.value.bindings]) {
-    for(const source of branch.sources)if(!bindings.sources.some(value=>canonicalModelJson(value)===canonicalModelJson(source)))bindings.sources.push(source);
-    for(const fact of branch.facts)if(!bindings.facts.some(value=>value.factId===fact.factId&&value.payloadHash===fact.payloadHash))bindings.facts.push(fact);
+type RecallHit={id:Id<'runtimeMemoryVectors'>;score:number};
+type RecallReadInput=ReadArgs&{hits:RecallHit[]};
+type FactRead={facts:DerivedFact[];candidateWorkBound:boolean;bindings:MemoryDeliveryBindings};
+type VectorRead={seeds:ReturnType<typeof sourceEvidenceNode>[];bindings:MemoryDeliveryBindings};
+const recallHit=v.object({id:v.id('runtimeMemoryVectors'),score:v.number()});
+const emptyBindings=():MemoryDeliveryBindings=>({sources:[],facts:[],vectors:[]});
+
+async function hydrateRecallVectors(repository:ConvexMemoryRepository,a:RecallReadInput):Promise<VectorRead> {
+  const matches=await repository.hydrateVectors(a.hits,a.profile,a.runBudgetId), bindings=emptyBindings();
+  await captureRecallVectors(bindings,matches,a.profile,{runBudgetId:a.runBudgetId});
+  return {bindings,seeds:matches.map(match=>({...sourceEvidenceNode(match.source,match.score),item:vectorRecallItems([match])[0]!}))};
+}
+async function hydrateRecallFacts(nativeCtx:QueryCtx,ctx:QueryCtx,sourceCtx:QueryCtx,a:ReadArgs,directFacts?:Pick<FactRead,'facts'|'candidateWorkBound'>,paged=false):Promise<FactRead> {
+  const repository=readRepository(ctx,a);
+  const candidates=directFacts??(a.input.memory===undefined
+    ?{facts:await repository.listFacts({limit:a.input.limit}),candidateWorkBound:false}
+    :await repository.searchFactCandidates(a.input.text,directLimit(a.input),paged));
+  let bindings=emptyBindings();
+  const sourceRepository=new ConvexMemoryRepository(sourceCtx,a.reference,'read');
+  if(paged) {
+    // Each check has its own binding set. Merge only after the entire page
+    // succeeds so completion order cannot change evidence or error priority.
+    const checked=await readFactPages(candidates.facts,async fact=>{
+      const single=emptyBindings();
+      await captureRecallFact(single,fact,await sourceRepository.getSource(fact.lineage.sourceId));
+      return single;
+    });
+    bindings=mergeRecallBindings(checked);
+  } else {
+    for(const fact of candidates.facts)await captureRecallFact(bindings,fact,
+      await sourceRepository.getSource(fact.lineage.sourceId,directFacts?'canViewFacts':undefined));
+  }
+  await new ConvexMemoryRepository(nativeCtx,a.reference,'read').recheckAuthority();
+  return {...candidates,bindings};
+}
+function mergeRecallBindings(branches:MemoryDeliveryBindings[]):MemoryDeliveryBindings {
+  const bindings=emptyBindings(), sources=new Set<string>(), facts=new Set<string>();
+  for(const branch of branches) {
+    for(const value of branch.sources) {
+      const key=canonicalModelJson(value);
+      if(!sources.has(key)){sources.add(key);bindings.sources.push(value);}
+    }
+    for(const value of branch.facts) {
+      const key=JSON.stringify([value.factId,value.payloadHash]);
+      if(!facts.has(key)){facts.add(key);bindings.facts.push(value);}
+    }
     bindings.vectors.push(...branch.vectors);
   }
-  // Original post-staged authority fence remains raw and current.
+  return bindings;
+}
+/**
+ * Search relevance order and cosine similarity have no common numeric scale.
+ * Interleave the two ordered channels, giving distinct source revisions first
+ * claim on the slate. Keep duplicate seeds for graph traversal and let the
+ * original eligibility checks, literal-proof priority and work limits apply.
+ */
+export function interleaveSourceSeeds(vectors: VectorRead['seeds'], facts: VectorRead['seeds']) {
+  const first: VectorRead['seeds']=[], repeats: VectorRead['seeds']=[];
+  const seen=new Set<string>();
+  for(let i=0;i<Math.max(vectors.length,facts.length);i++) {
+    for(const seed of [vectors[i],facts[i]]) {
+      if(!seed||!Number.isFinite(seed.item.score)||seed.item.score<=0)continue;
+      const {sourceId,sourceEventId,sourceRevision}=seed.lineage;
+      const key=JSON.stringify([sourceId,sourceEventId,sourceRevision]);
+      (seen.has(key)?repeats:first).push(seed);
+      seen.add(key);
+    }
+  }
+  return [...first,...repeats].map((seed,index)=>({...seed,item:{...seed.item,score:1/(index+1)}}));
+}
+async function rankRecallMatches(nativeCtx:QueryCtx,ctx:QueryCtx,sourceCtx:QueryCtx,a:ReadArgs,
+  seeds:VectorRead['seeds'], factRead:FactRead, bindings:MemoryDeliveryBindings, rawHitCount:number,
+  directFacts:boolean, inspectFact:((fact:DerivedFact)=>void)|undefined,workClock:ReturnType<typeof createMemoryRetrievalWorkClock>,
+  options?:{retainSeedsOnWork?:true;candidateSlate?:true;profile?:true;deferSourcePages?:true}) {
   await new ConvexMemoryRepository(nativeCtx,a.reference,'read').recheckAuthority();
-  const effortResult=a.input.memory===undefined?undefined:await traverseConvexMemory(sourceCtx,repository,[...matches.map(match=>({...sourceEvidenceNode(match.source,match.score),item:vectorRecallItems([match])[0]!})),...facts.map(fact=>factEvidenceNode(fact,directFacts?1:undefined))],resolveMemoryEffortPolicy(a.input.memory),bindings,undefined,inspectFact,a.input.text,a.retrievalStartedAt,workClock);
-  if(effortResult)for(const stage of [...(factRead.value.candidateWorkBound?["direct-fact-candidate-work-bound"]:[]),...(a.hits.length===directLimit(a.input)?["direct-vector-candidate-work-bound"]:[])]){
+  const policy=a.input.memory===undefined?undefined:resolveMemoryEffortPolicy(a.input.memory);
+  let profile:RecallTraversalProfile|undefined;
+  const factSeeds=factRead.facts.map(fact=>factEvidenceNode(fact,directFacts?1:undefined));
+  const mix=options?.candidateSlate&&a.input.sourceFirst&&benchmarkScope(a.reference.tenantId,a.reference.memorySpaceId!);
+  const ordered=mix?interleaveSourceSeeds(seeds,factSeeds):[...seeds,...factSeeds];
+  const effortResult=policy===undefined?undefined:await traverseConvexMemory(sourceCtx,readRepository(ctx,a),
+    ordered,
+    options?.candidateSlate?{...policy,maxEntries:Math.min(a.input.limit,50)}:policy,
+    bindings,undefined,inspectFact,a.input.text,a.retrievalStartedAt,workClock,{
+      ...(options?.retainSeedsOnWork?{retainSeedsOnWork:true}:{}),...(options?.profile?{profile:value=>{profile=value;}}:{}),
+    });
+  if(effortResult)for(const stage of [...(factRead.candidateWorkBound?["direct-fact-candidate-work-bound"]:[]),...(rawHitCount===directLimit(a.input)?["direct-vector-candidate-work-bound"]:[])]){
     if(!effortResult.memoryEffort.unavailableStages.includes(stage))effortResult.memoryEffort.unavailableStages.push(stage);
     if(!effortResult.memoryEffort.stopReasons.includes("work"))effortResult.memoryEffort.stopReasons.push("work");
   }
   if(effortResult&&a.input.text.length>1024){effortResult.memoryEffort.unavailableStages.push("query-search-work-bound");effortResult.memoryEffort.stopReasons.push("work");}
   if(effortResult)effortResult.memoryEffort.retrievalRoute=directFacts?DIRECT_FACT_RECALL_ROUTE:'semantic-v1';
-  return {vectorItems:vectorRecallItems(matches),facts,bindings,...(effortResult?{effortResult}:{})};
+  const vectorItems=seeds.map(seed=>seed.item),facts=factRead.facts;
+  const baseRead={vectorItems,facts,bindings,...(effortResult?{effortResult}:{}),...(profile?{profile}:{})};
+  if(!a.input.sourceFirst||options?.deferSourcePages)return baseRead;
+  const ranked=effortResult?.items??rankPublicRecallItems(vectorItems,facts,{now:()=>Date.now()},a.input.limit);
+  const lineages=new Map<string,SourceLineage>(effortResult?.itemLineages??[
+    ...seeds.map(seed=>[`memory:${seed.item.id}`,seed.lineage] as const),
+    ...facts.map(fact=>[`fact:${fact.factId}`,fact.lineage] as const),
+  ]);
+  const sourceFirst=await sourceRecallWindows(sourceCtx,readRepository(ctx,a),ranked,lineages,bindings);
+  await new ConvexMemoryRepository(nativeCtx,a.reference,'read').recheckAuthority();
+  return {...baseRead,sourceFirst};
 }
-export const readMatches=internalQuery({args:{...readArgs,hits:v.array(v.object({id:v.id('runtimeMemoryVectors'),score:v.number()}))},handler:readRecallMatchesHandler});
+export async function readRecallMatchesHandler(nativeCtx:QueryCtx,a:RecallReadInput,directFacts?:Pick<FactRead,'facts'|'candidateWorkBound'>,
+  inspectFact?:(fact:DerivedFact)=>void,workClock=createMemoryRetrievalWorkClock()) {
+  const ctx=createMemorySourceReadScope(nativeCtx), sourceCtx=withNativeSnapshotReads(nativeCtx,ctx);
+  // Preserve the original vector-first error order and validate both branches in this snapshot.
+  const [vectors,facts]=await Promise.allSettled([
+    Promise.resolve().then(()=>hydrateRecallVectors(readRepository(ctx,a),a)),
+    Promise.resolve().then(()=>hydrateRecallFacts(nativeCtx,ctx,sourceCtx,a,directFacts)),
+  ]);
+  if(vectors.status==='rejected')throw vectors.reason;
+  if(facts.status==='rejected')throw facts.reason;
+  const bindings=mergeRecallBindings([vectors.value.bindings,facts.value.bindings]);
+  return await rankRecallMatches(nativeCtx,ctx,sourceCtx,a,vectors.value.seeds,facts.value,bindings,a.hits.length,!!directFacts,inspectFact,workClock);
+}
+export const readMatches=internalQuery({args:{...readArgs,hits:v.array(recallHit)},handler:readRecallMatchesHandler});
+export const RECALL_HYDRATION_PAGE_SIZE=8;
+export async function readRecallVectorPageHandler(nativeCtx:QueryCtx,a:RecallReadInput):Promise<VectorRead> {
+  if(a.hits.length>RECALL_HYDRATION_PAGE_SIZE)memoryError('INVALID_INPUT','Recall vector page exceeds bounded work');
+  return await hydrateRecallVectors(readRepository(createMemorySourceReadScope(nativeCtx),a),a);
+}
+export const readVectorPage=internalQuery({args:{...readArgs,hits:v.array(recallHit)},handler:readRecallVectorPageHandler});
+export async function readRecallFactPhaseHandler(nativeCtx:QueryCtx,a:ReadArgs):Promise<FactRead> {
+  const ctx=createMemorySourceReadScope(nativeCtx);
+  return await hydrateRecallFacts(nativeCtx,ctx,withNativeSnapshotReads(nativeCtx,ctx),a,undefined,true);
+}
+export const readFactPhase=internalQuery({args:readArgs,handler:readRecallFactPhaseHandler});
+type RecallRankInput=ReadArgs&{vectors:VectorRead;facts:FactRead;rawHitCount:number;deferSourcePages?:true;benchProfile?:"baseline"|"reserve"|"slate"};
+function isWindowsRehearsalRecall(a:ReadArgs):boolean {
+  const match=/^windows-lme-([a-f0-9]{22})$/.exec(a.reference.tenantId);
+  return !!match&&a.reference.memorySpaceId===`memory-${match[1]}`&&a.input.requestId===`recall-${match[1]}`
+    &&a.input.limit===100&&a.input.memory?.effort==="normal"&&a.input.memory.maxEntries===100;
+}
+export async function rankRecallPhaseHandler(nativeCtx:QueryCtx,a:RecallRankInput) {
+  if(!Number.isSafeInteger(a.rawHitCount)||a.rawHitCount<0||a.rawHitCount>directLimit(a.input)
+    ||a.vectors.seeds.length>a.rawHitCount||a.facts.facts.length>a.input.limit)
+    memoryError('INVALID_INPUT','Recall ranking inputs exceed the selected candidate limits');
+  const workClock=createMemoryRetrievalWorkClock(),ctx=createMemorySourceReadScope(nativeCtx);
+  const bindings=mergeRecallBindings([a.vectors.bindings,a.facts.bindings]);
+  const rehearsal=isWindowsRehearsalRecall(a);
+  if(a.benchProfile&&!rehearsal)memoryError('FORBIDDEN','Recall profiling requires the rehearsal scope');
+  const candidateSlate=rehearsal&&(a.benchProfile?a.benchProfile==='slate':process.env.CORTEX_REHEARSAL_RECALL_SLATE==='1');
+  const retainSeedsOnWork=a.benchProfile?a.benchProfile!=='baseline':candidateSlate||process.env.CORTEX_RECALL_RESERVE_SEEDS==='1';
+  return await rankRecallMatches(nativeCtx,ctx,withNativeSnapshotReads(nativeCtx,ctx),a,a.vectors.seeds,a.facts,bindings,a.rawHitCount,false,undefined,workClock,{
+    ...(a.deferSourcePages?{deferSourcePages:true}:{}),...(retainSeedsOnWork?{retainSeedsOnWork:true}:{}),...(candidateSlate?{candidateSlate:true}:{}),...(a.benchProfile?{profile:true}:{}),
+  });
+}
+export const rankReadPhases=internalQuery({
+  args:{...readArgs,rawHitCount:v.number(),deferSourcePages:v.optional(v.literal(true)),
+    benchProfile:v.optional(v.union(v.literal("baseline"),v.literal("reserve"),v.literal("slate"))),
+    vectors:v.object({seeds:v.array(v.any()),bindings:memoryDeliveryBindings}),
+    facts:v.object({facts:v.array(v.any()),candidateWorkBound:v.boolean(),bindings:memoryDeliveryBindings})},
+  handler:rankRecallPhaseHandler,
+});
 /** Independent final mutation follows Action ranking; every source is read again. */
 export async function finalRecallDeliveryHandler(nativeCtx:QueryCtx|MutationCtx,a:{reference:RuntimeAuthorityReference;bindings:MemoryDeliveryBindings}) {
   const ctx=createMemorySourceReadScope(nativeCtx);
@@ -272,6 +392,58 @@ export const finalRecallDelivery=internalMutation({args:{reference:runtimeAuthor
 const finalRecallDeliveryRef=makeFunctionReference('runtimeMemoryQuery:finalRecallDelivery') as unknown as FunctionReference<'mutation','internal',Parameters<typeof finalRecallDeliveryHandler>[1],Awaited<ReturnType<typeof finalRecallDeliveryHandler>>>;
 const prepareReadsRef=makeFunctionReference('runtimeMemoryQuery:prepareReads') as unknown as FunctionReference<'query','internal',ReadArgs,Awaited<ReturnType<typeof prepareRecallReadsHandler>>>;
 const readMatchesRef=makeFunctionReference('runtimeMemoryQuery:readMatches') as unknown as FunctionReference<'query','internal',Parameters<typeof readRecallMatchesHandler>[1],Awaited<ReturnType<typeof readRecallMatchesHandler>>>;
+const readVectorPageRef=makeFunctionReference('runtimeMemoryQuery:readVectorPage') as unknown as FunctionReference<'query','internal',RecallReadInput,VectorRead>;
+const readFactPhaseRef=makeFunctionReference('runtimeMemoryQuery:readFactPhase') as unknown as FunctionReference<'query','internal',ReadArgs,FactRead>;
+const rankReadPhasesRef=makeFunctionReference('runtimeMemoryQuery:rankReadPhases') as unknown as FunctionReference<'query','internal',RecallRankInput,Awaited<ReturnType<typeof rankRecallPhaseHandler>>>;
+
+type SourcePageInput=ReadArgs&{ids:string[];expand:boolean};
+export async function readRecallSourcePageHandler(nativeCtx:QueryCtx,a:SourcePageInput) {
+  if(!a.input.sourceFirst||!a.input.memory)memoryError('INVALID_INPUT','A source page requires source-first recall');
+  const ctx=createMemorySourceReadScope(nativeCtx);
+  const page=await readSourcePage(withNativeSnapshotReads(nativeCtx,ctx),readRepository(ctx,a),a.ids,a.expand);
+  await new ConvexMemoryRepository(nativeCtx,a.reference,'read').recheckAuthority();
+  return page;
+}
+export const readRecallSourcePage=internalQuery({
+  args:{...readArgs,ids:v.array(v.string()),expand:v.boolean()},handler:readRecallSourcePageHandler,
+});
+const sourcePageRef=makeFunctionReference('runtimeMemoryQuery:readRecallSourcePage') as unknown as
+  FunctionReference<'query','internal',SourcePageInput,Awaited<ReturnType<typeof readRecallSourcePageHandler>>>;
+
+async function readRecallInPages(ctx:ActionCtx,a:RecallReadInput) {
+  const {hits,...read}=a;
+  const pages:Promise<VectorRead>[]=[];
+  for(let i=0;i<hits.length;i+=RECALL_HYDRATION_PAGE_SIZE)
+    pages.push(ctx.runQuery(readVectorPageRef,{...read,hits:hits.slice(i,i+RECALL_HYDRATION_PAGE_SIZE)}));
+  const [factResult,...vectorResults]=await Promise.allSettled([ctx.runQuery(readFactPhaseRef,read),...pages] as const);
+  const vectorPages=vectorResults.map(result=>{
+    if(result.status==='rejected')throw result.reason;
+    return result.value;
+  });
+  if(factResult.status==='rejected')throw factResult.reason;
+  const vectors={seeds:vectorPages.flatMap(page=>page.seeds),bindings:mergeRecallBindings(vectorPages.map(page=>page.bindings))};
+  const start=Date.now();
+  const ranked=await ctx.runQuery(rankReadPhasesRef,{...read,vectors,facts:factResult.value,rawHitCount:hits.length,
+    ...(a.input.sourceFirst?{deferSourcePages:true as const}:{})});
+  if(!a.input.sourceFirst)return ranked;
+  if(!ranked.effortResult)memoryError('INVALID_STATE','Paged source recall requires ranked evidence');
+  const trace=benchmarkScope(a.reference.tenantId,a.reference.memorySpaceId!);
+  const rankEnd=Date.now(),pagesByPhase={anchor:0,neighbor:0};
+  const sourceFirst=await assembleSourceWindows(ranked.effortResult.items,new Map(ranked.effortResult.itemLineages),
+    ranked.bindings,trace,(ids,expand)=>{
+      pagesByPhase[expand?'anchor':'neighbor']++;
+      return ctx.runQuery(sourcePageRef,{...read,ids,expand});
+    });
+  if(trace)console.info('source-recall-pages',JSON.stringify({hits:hits.length,seeds:vectors.seeds.length,
+    facts:factResult.value.facts.length,maxVectorScore:vectors.seeds.reduce((max,v)=>Math.max(max,v.item.score),0),
+    vectorHitsAtOrAboveFactDefault:vectors.seeds.filter(v=>v.item.score>=0.7).length,
+    selection:isWindowsRehearsalRecall(a)&&process.env.CORTEX_REHEARSAL_RECALL_SLATE==='1'?'alternate-distinct-v1':'stock',
+    ranked:ranked.effortResult.items.length,rankMs:rankEnd-start,
+    preRankMs:a.retrievalStartedAt===undefined?null:start-a.retrievalStartedAt,
+    deadlineMs:ranked.effortResult.retrievalDeadlineMs,reasons:ranked.effortResult.memoryEffort.stopReasons,
+    expandMs:Date.now()-rankEnd,pagesByPhase,windows:sourceFirst.candidates.length,bindings:ranked.bindings.sources.length}));
+  return {...ranked,sourceFirst};
+}
 export async function finishPublicRecall(ctx:ActionCtx,a:ReadArgs,embedded:Awaited<ReturnType<MemoryModel['embed']>>,clock={now:()=>Date.now()},startedAt?:number) {
   validateModelEmbeddings(embedded,a.profile,1);
   if(startedAt===undefined&&a.input.memory!==undefined)startedAt=clock.now();
@@ -281,15 +453,25 @@ export async function finishPublicRecall(ctx:ActionCtx,a:ReadArgs,embedded:Await
       ?q.eq('scopeProfileOwnerKey',vectorOwnerScopeKey(scope.tenantId,scope.memorySpaceId,a.profile.profileId,scope.principalId))
       :q.eq('scopeProfileKey',vectorScopeKey(scope.tenantId,scope.memorySpaceId,a.profile.profileId)),
   });
-  const read=await ctx.runQuery(readMatchesRef,{...a,...(startedAt===undefined?{}:{retrievalStartedAt:startedAt}),hits:hits.map(hit=>({id:hit._id,score:hit._score}))});
-  return await completeRecallDelivery({clock,finalDelivery:async()=>await ctx.runMutation(finalRecallDeliveryRef,{reference:a.reference,bindings:read.bindings})},
+  const input={...a,...(startedAt===undefined?{}:{retrievalStartedAt:startedAt}),hits:hits.map(hit=>({id:hit._id,score:hit._score}))};
+  // Sandbox rollout. Other callers retain the original same-query path.
+  const usePages=process.env.CORTEX_PUBLIC_RECALL_PAGED==='1'&&a.input.memory!==undefined&&hits.length>RECALL_HYDRATION_PAGE_SIZE;
+  const read=await (usePages?readRecallInPages(ctx,input):ctx.runQuery(readMatchesRef,input));
+  const recall=await completeRecallDelivery({clock,finalDelivery:async()=>await ctx.runMutation(finalRecallDeliveryRef,{reference:a.reference,bindings:read.bindings})},
     a.input,a.profile.profileId,read.vectorItems,read.facts,read.effortResult,startedAt);
+  if(!('sourceFirst' in read)||!read.sourceFirst)return recall;
+  const {candidates,sourceRecall}=read.sourceFirst;
+  const effective=recall.items.length===0?[]:candidates;
+  const packed=packSourceRecall(effective,resolveMemoryEffortPolicy(a.input.memory).maxContextTokens);
+  return {...recall,items:effective,context:packed.context,sourceRecall:effective.length?sourceRecall:{
+    hits:sourceRecall.hits,unresolved:sourceRecall.unresolved,bounded:sourceRecall.bounded,
+  }};
 }
 /** A direct miss is a discovery decision only. Errors propagate, and fallback
  * keeps the exact original governed embedding operation/financial boundaries. */
 export async function readDirectPublicRecallHandler(nativeCtx:QueryCtx,a:Args&{retrievalStartedAt?:number}){
   const workClock=createMemoryRetrievalWorkClock();
-  if(a.input.memory===undefined)return null;
+  if(a.input.memory===undefined||a.input.sourceFirst)return null;
   const ctx=createMemorySourceReadScope(nativeCtx),selected=await binding(ctx,a);
   const repository=readRepository(ctx,{...a,profile:selected.profile});
   await repository.assertReadAuthority();await repository.assertProfileReady(selected.profile,a.runBudgetId);

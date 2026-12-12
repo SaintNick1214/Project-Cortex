@@ -9,8 +9,8 @@ import type { RecallItem } from "../src/types";
 import type { EmbeddingProfile } from "../src/domain/profile";
 import { canonicalMemoryValue, memoryError } from "./runtimeMemoryRepository";
 
-export function publicRecallBudgetRequest(text:string,limit:number,memory?:MemoryEffortRequest) {
-  return {purpose:"recall",text,limit,...(memory===undefined?{}:{memory:normalizeMemoryEffortRequest(memory),memoryEffortPolicyVersion:1})};
+export function publicRecallBudgetRequest(text:string,limit:number,memory?:MemoryEffortRequest,sourceFirst?:true) {
+  return {purpose:"recall",text,limit,...(memory===undefined?{}:{memory:normalizeMemoryEffortRequest(memory),memoryEffortPolicyVersion:1}),...(sourceFirst?{sourceFirst}: {})};
 }
 export function assertMemoryRequestId(requestId: string): void {
   if (!requestId.trim() || requestId.length > 128) memoryError("INVALID_INPUT", "A nonempty request ID of at most 128 characters is required");
@@ -147,10 +147,13 @@ export function vectorRecallItems(vectors: readonly VectorMatch[]): RecallItem[]
     }, graphContext: { connectedEntities: [] } }));
 }
 /** Original rank/expiry/format tail after the current read predicate has executed. */
+export function rankPublicRecallItems(vectorItems: RecallItem[], facts: readonly DerivedFact[], clock: MemoryDomainAdapters["clock"], limit: number) {
+  return rankResults(deduplicateResults([...vectorItems, ...facts.map((fact) => factToRecallItem(fact, "facts", 0.7))]), clock).slice(0, limit);
+}
 export async function completeRecallDelivery(adapters: { clock: MemoryDomainAdapters["clock"]; finalDelivery?: MemoryDomainAdapters["repository"]["finalDelivery"] },
   input: { limit: number }, profileId: string, vectorItems: RecallItem[], facts: readonly DerivedFact[], effortResult?:{items:RecallItem[];memoryEffort:MemoryEffortTrace;retrievalDeadlineMs:number;retainValidatedOnDeadline?:true},effortStartedAt?:number) {
   const { clock } = adapters;
-  let items = effortResult?.items ?? rankResults(deduplicateResults([...vectorItems, ...facts.map((fact) => factToRecallItem(fact, "facts", 0.7))]), clock).slice(0, input.limit);
+  let items = effortResult?.items ?? rankPublicRecallItems(vectorItems, facts, clock, input.limit);
   const delivery = await adapters.finalDelivery?.();
   const expiresAt = delivery?.deliveryExpiresAt;
   // Actions have a real clock across RPC awaits. Never deliver a response whose

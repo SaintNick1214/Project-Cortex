@@ -1,6 +1,6 @@
 {
   "name": "@cortexmemory/templates",
-  "version": "1.4.1",
+  "version": "2.0.0",
   "description": "Independently versioned Cortex application template catalog and payloads",
   "type": "module",
   "license": "FSL-1.1-Apache-2.0",
@@ -8,6 +8,11 @@
     "type": "git",
     "url": "git+https://github.com/SaintNick1214/Project-Cortex.git",
     "directory": "packages/cortex-templates"
+  },
+  "publishConfig": {
+    "registry": "https://registry.npmjs.org/",
+    "access": "public",
+    "provenance": true
   },
   "files": [
     "catalog.json",

@@ -106,6 +106,23 @@ describe("bounded governed Gateway middleware", () => {
     await expect(h.model.doGenerate(params())).rejects.toMatchObject({ code: status === "replay" ? "REPLAY_AVAILABLE" : "UNCERTAIN_OR_INFLIGHT" }); expect(f.count()).toBe(0); expect(tokenLookup).not.toHaveBeenCalled();
     expect(await h.lifecycle.consumeReplay()).toEqual(status === "replay" ? { text: "saved" } : undefined);
   });
+  it.each([503, 429, undefined, 700])("retains only numeric status for diagnostic use, with no retry or settlement (%s)", async status => {
+    const { diagnosticForInterruption } = await import("../../../convex-dev/runtimeGateway");
+    const f = fixture();
+    f.model.doGenerate = async () => {
+      f.events.push("native");
+      throw Object.assign(new Error("PRIVATE_BODY"), { name: "AI_APICallError", statusCode: status, responseBody: "PRIVATE_BODY" });
+    };
+    const h = governGatewayLanguageModel(f.model, f.composition, f.b, f.r);
+    const error = await h.model.doGenerate(params()).then(() => undefined, e => e);
+    expect(error).toMatchObject({ code: "MODEL_INTERRUPTED" });
+    expect(diagnosticForInterruption(error)).toBe(status && status < 600 ? "HTTP_" + status : "NO_STATUS");
+    expect(JSON.stringify(error)).not.toContain("PRIVATE");
+    expect(f.events).toEqual(["admit", "checkpoint", "native"]);
+    await expect(h.model.doGenerate(params())).rejects.toMatchObject({ code: "UNCERTAIN_OR_INFLIGHT" });
+    expect(f.events.filter(event => event === "native")).toHaveLength(1);
+    expect(f.receipts).toHaveLength(0);
+  });
   it("same wrapper invocation after ambiguous first failure cannot create a fresh ordinal/permit", async () => {
     const f = fixture(); f.model.doGenerate = async () => { f.events.push("native"); throw new Error("lost response"); }; const h = governGatewayLanguageModel(f.model, f.composition, f.b, f.r);
     await expect(h.model.doGenerate(params())).rejects.toMatchObject({ code: "MODEL_INTERRUPTED" }); await expect(h.model.doGenerate(params())).rejects.toMatchObject({ code: "UNCERTAIN_OR_INFLIGHT" });
@@ -374,14 +391,19 @@ describe("C2 finite terminal persistence and retained RPC outcomes", () => {
     expect(outputs).toBe(0); expect(f.receipts).toHaveLength(1); expect(f.events.filter((x) => x === "attach")).toHaveLength(1); expect(f.count()).toBe(1);
   });
   it("observed genuine terminal is captured when EOF and native cancel never finish; cleanup remains finite", async () => {
-    const f = fixture(); f.composition.ownedTiming = shortOwnedTiming; f.r.snapshot = { ...f.r.snapshot, limits: { ...f.r.snapshot.limits, timeoutMs: 20 } }; const canceled = gate<void>();
-    f.model.doStream = async () => ({ stream: new ReadableStream<LanguageModelV4StreamPart>({ start(c) {
-      c.enqueue({ type: "raw", rawValue: { id: "convex-receipt", model: f.r.snapshot.modelId, choices: [{ finish_reason: "stop" }], usage: raw().usage } });
-    }, cancel: () => canceled.promise }) });
-    const h = governGatewayLanguageModel(f.model, f.composition, f.b, f.r); const result = await h.model.doStream(params()); let completed = false;
-    const completion = h.lifecycle.complete().then(() => { completed = true; }, () => { completed = true; }); const collection = collectParts(result.stream);
-    await pause(100); expect(completed).toBe(true); expect(await collection).toEqual([]); expect(f.receipts).toHaveLength(1); expect(JSON.parse(f.receipts[0]!).aggregateCostUsd).toBe("0.0005");
-    expect(h.lifecycle.pendingWork().cleanup).toBe(1); canceled.resolve(); await completion; await pause(0); expect(h.lifecycle.pendingWork().cleanup).toBe(0);
+    // Keep the 100 ms bound independent of OS timer coalescing across
+    // successive observation and cleanup deadlines on Windows.
+    jest.useFakeTimers({ doNotFake: ["nextTick", "queueMicrotask", "setImmediate"] });
+    try {
+      const f = fixture(); f.composition.ownedTiming = shortOwnedTiming; f.r.snapshot = { ...f.r.snapshot, limits: { ...f.r.snapshot.limits, timeoutMs: 20 } }; const canceled = gate<void>();
+      f.model.doStream = async () => ({ stream: new ReadableStream<LanguageModelV4StreamPart>({ start(c) {
+        c.enqueue({ type: "raw", rawValue: { id: "convex-receipt", model: f.r.snapshot.modelId, choices: [{ finish_reason: "stop" }], usage: raw().usage } });
+      }, cancel: () => canceled.promise }) });
+      const h = governGatewayLanguageModel(f.model, f.composition, f.b, f.r); const result = await h.model.doStream(params()); let completed = false;
+      const completion = h.lifecycle.complete().then(() => { completed = true; }, () => { completed = true; }); const collection = collectParts(result.stream);
+      await jest.advanceTimersByTimeAsync(100); expect(completed).toBe(true); expect(await collection).toEqual([]); expect(f.receipts).toHaveLength(1); expect(JSON.parse(f.receipts[0]!).aggregateCostUsd).toBe("0.0005");
+      expect(h.lifecycle.pendingWork().cleanup).toBe(1); canceled.resolve(); await completion; await jest.advanceTimersByTimeAsync(0); expect(h.lifecycle.pendingWork().cleanup).toBe(0);
+    } finally { jest.useRealTimers(); }
   });
   it("late authority rejection after its deadline remains handled and cannot reopen stream delivery", async () => {
     const f = fixture(); f.r.snapshot = { ...f.r.snapshot, limits: { ...f.r.snapshot.limits, timeoutMs: 20 } }; const entered = gate<void>(); const release = gate<void>(); const unhandled: unknown[] = [];

@@ -2062,10 +2062,12 @@ function registeredShareFixture(tenantId?: string, incoming = false) {
   ) as unknown as UserExportTransport;
   return { selected, rows, transport, operations, queriedDomains };
 }
-it("actual legacy inspection discloses runtime capture and progress tables as unsupported without reading them", async () => {
+it("actual legacy inspection reports runtime fact assertions, capture and progress as unsupported without reading them", async () => {
   const fixture = registeredShareFixture("A");
   const result = await fixture.transport.inspect(fixture.selected);
   expect(result.runtimeUnsupported).toMatchObject({
+    runtimeFactAssertionHeads: "versionedFactAssertionsRequireRuntimeExportProtocol",
+    runtimeFactAssertionVersions: "versionedFactAssertionsRequireRuntimeExportProtocol",
     runtimeIngestionForegroundPriority: "durableStageAndProfileWatermarksHaveNoLegacyProjection",
     runtimeIngestionSequenceHeads: "durableStageAndProfileWatermarksHaveNoLegacyProjection",
     runtimeMemoryCaptureConversations: "canonicalCaptureAttributionRequiresRuntimeExportProtocol",

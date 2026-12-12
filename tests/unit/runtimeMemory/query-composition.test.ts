@@ -40,7 +40,7 @@ const {createGatewayMemoryModel}=await import('../../../convex-dev/runtimeMemory
 const {recallMemory}=await import('../../../convex-dev/runtimeMemoryServices');
 type CompleteRecallDelivery = typeof import('../../../convex-dev/runtimeMemoryServices').completeRecallDelivery;
 beforeEach(()=>{calls=0;embeddingAdvanceMs=0;nativeSnapshotReads=true;installIngestionMockRoot();});afterEach(()=>{jest.restoreAllMocks();});
-async function fixture(effortAware=false,effort:"fast"|"normal"|"high"|"max"="normal",queryText="coral preference",maxEntries=10) {
+async function fixture(effortAware=false,effort:"fast"|"normal"|"high"|"max"="normal",queryText="coral preference",maxEntries=10,limit=10) {
   const f=await ingestionFixture(),oldQuery=f.ctx.runQuery.bind(f.ctx),oldMutation=f.ctx.runMutation.bind(f.ctx),rpc:string[]=[];
   const names={runtimeMemory:memory,runtimeMemoryQuery:query,runtimeModelPolicy:ledger,runtimeAuth:auth};
   const registration=(ref:Parameters<typeof getFunctionName>[0])=>{let name:string;try{name=getFunctionName(ref);}catch{return;}
@@ -49,7 +49,7 @@ async function fixture(effortAware=false,effort:"fast"|"normal"|"high"|"max"="no
   let fault:(()=>Promise<void>)|undefined;
   f.ctx.runMutation=(async(ref,args)=>{const found=registration(ref);if(!found)return oldMutation(ref,args);rpc.push(found.name);
     return f.transaction(async()=>{if(['runtimeModelPolicy:checkpoint','runtimeModelPolicy:checkpointRecall'].includes(found.name)&&fault)await fault();return invoke(found.value,f.ctx,args);});}) as MutationCtx['runMutation'];
-  const input={text:queryText,requestId:'public-query',limit:10,...(effortAware?{memory:{effort,maxEntries}}:{})};
+  const input={text:queryText,requestId:'public-query',limit,...(effortAware?{memory:{effort,maxEntries}}:{})};
   const budget=await f.call<{runBudgetId:string}>(ledger.ensureBudget,{reference:f.reference,operationKey:'embedding.query',requestId:input.requestId,requestCanonical:canonicalModelJson({...{purpose:'recall',text:input.text,limit:input.limit},...(effortAware?{memory:input.memory,memoryEffortPolicyVersion:1}:{})})});
   const args={reference:f.reference,runBudgetId:budget.runBudgetId,input},action={...f.ctx,vectorSearch:async()=>[]} as unknown as ActionCtx,
     repository=createActionMemoryRepository(action,f.reference,'read');
@@ -119,12 +119,12 @@ it('actual public Action preserves committed reservation after bounded checkpoin
   expect(f.db.table('runtimeModelAttempts')).toMatchObject([{state:'reserved',slotReleased:false}]);expect(calls).toBe(0);
 });
 
-async function populatedPublicFixture(withVectors=false,effortAware=false,effort:"fast"|"normal"="normal") {
-  const f=await fixture(effortAware,effort);
+async function populatedPublicFixture(withVectors=false,effortAware=false,effort:"fast"|"normal"="normal",count=3) {
+  const f=count>3?await fixture(effortAware,effort,"Independent preference",100,100):await fixture(effortAware,effort);
   const {prepareSourceContent,processingIdentityKey}=await import('../../../src/domain/sources');
   const {memoryScope}=await import('../../../convex-dev/runtimeMemoryRepository');
   const scope=memoryScope(f.reference),writer=new ConvexMemoryRepository(f.ctx,f.reference,'write',f.ctx.db);
-  for(let i=0;i<3;i++) {
+  for(let i=0;i<count;i++) {
     const text=`Independent preference ${i}`,source=await f.source(text,`public-bound-source-${i}`);
     const prepared=await prepareSourceContent(scope,source.lineage,text,{now:()=>clock});
     const identity={sourceId:source.lineage.sourceId,sourceEventId:source.lineage.sourceEventId,sourceRevision:1,stage:'facts' as const,semanticPolicyVersion:'controlled-public-v1'};
@@ -134,9 +134,75 @@ async function populatedPublicFixture(withVectors=false,effortAware=false,effort
       ...(withVectors?{vectors:[{...identity,vectorId:`public-vector-${i}`,chunkId:prepared.chunks[0]!.chunkId,tenantId:scope.tenantId,memorySpaceId:scope.memorySpaceId,
         profile,embedding:Array.from({length:1536},(_,j)=>j===0?1:0),processingReceiptId:await processingIdentityKey(identity)}]}:{})});
   }
-  if(withVectors)f.action.vectorSearch=(async()=>f.db.table('runtimeMemoryVectors').map(row=>({_id:row._id as Id<'runtimeMemoryVectors'>,_score:0.9}))) as ActionCtx['vectorSearch'];
+  if(withVectors)f.action.vectorSearch=(async(_table,_index,{limit})=>f.db.table('runtimeMemoryVectors').slice(0,limit).map(row=>({_id:row._id as Id<'runtimeMemoryVectors'>,_score:0.9}))) as ActionCtx['vectorSearch'];
   return f;
 }
+it('bounds concurrent candidate checks and preserves row order on out-of-order completions', async()=>{
+  const {readFactPages}=await import('../../../convex-dev/runtimeMemoryRepository');
+  const rows=Array.from({length:19},(_,i)=>i);
+  let active=0,peak=0;
+  const received=await readFactPages(rows,async i=>{
+    peak=Math.max(peak,++active);
+    for(let n=0;n<8-i%8;n++)await Promise.resolve();
+    active--;
+    return i;
+  });
+  expect(peak).toBe(8);
+  expect(received).toEqual(rows);
+});
+it('rejects in source order, drains the failed page and does not open another page',async()=>{
+  const {readFactPages}=await import('../../../convex-dev/runtimeMemoryRepository');
+  const checked:number[]=[];
+  await expect(readFactPages(Array.from({length:19},(_,i)=>i),async i=>{
+    if(i===1)await Promise.resolve();
+    checked.push(i);
+    if(i===1||i===3)throw new Error("denied "+i);
+    return i;
+  })).rejects.toThrow("denied 1");
+  expect(checked.sort((a,b)=>a-b)).toEqual(Array.from({ length: 8 }, (_, index) => index));
+});
+it.each([false,true])('split hydration preserves rank, ordering and witnesses at requested top 100 (effort=%s)',async effortAware=>{
+  const f=await populatedPublicFixture(true,effortAware,"normal",100);
+  const hits=f.db.table('runtimeMemoryVectors').map((row,i)=>({id:row._id as Id<'runtimeMemoryVectors'>,score:1-i/200}));
+  const a={...f.args,profile,input:{...f.args.input,limit:100,
+    ...(effortAware?{memory:{effort:"normal" as const,maxEntries:100}}:{})}};
+  // Normal effort already admits 64 ANN hits within a public limit of 100.
+  const selected=effortAware?hits.slice(0,64):hits;
+  const whole=await query.readRecallMatchesHandler(f.ctx,{...a,hits:selected});
+  const pages=[];
+  for(let i=0;i<selected.length;i+=query.RECALL_HYDRATION_PAGE_SIZE)
+    pages.push(await query.readRecallVectorPageHandler(f.ctx,{...a,hits:selected.slice(i,i+query.RECALL_HYDRATION_PAGE_SIZE)}));
+  const facts=await query.readRecallFactPhaseHandler(f.ctx,a);
+  const vectors={seeds:pages.flatMap(page=>page.seeds),bindings:{
+    sources:pages.flatMap(page=>page.bindings.sources),facts:[],vectors:pages.flatMap(page=>page.bindings.vectors),
+  }};
+  const split=await query.rankRecallPhaseHandler(f.ctx,{...a,vectors,facts,rawHitCount:selected.length});
+  expect(split.vectorItems).toHaveLength(selected.length);
+  expect(split.effortResult?.items).toEqual(whole.effortResult?.items);
+  expect(split.effortResult?.itemLineages).toEqual(whole.effortResult?.itemLineages);
+  expect({...split,effortResult:undefined}).toEqual({...whole,effortResult:undefined});
+  if(effortAware) {
+    const embedding={profile,vectors:[Array.from({length:1536},(_,i)=>i===0?1:0)]};
+    const environment=jest.replaceProperty(process,'env',{...process.env,CORTEX_PUBLIC_RECALL_PAGED:'0'});
+    const baseline=await query.finishPublicRecall(f.action,a,embedding,{now:()=>clock});
+    environment.replaceValue({...process.env,CORTEX_PUBLIC_RECALL_PAGED:'1'});
+    f.rpc.length=0;
+    const paged=await query.finishPublicRecall(f.action,a,embedding,{now:()=>clock});
+    expect(paged).toEqual(baseline);
+    expect(f.rpc.filter(name=>name==='runtimeMemoryQuery:readVectorPage')).toHaveLength(8);
+    expect(f.rpc).toContain('runtimeMemoryQuery:finalRecallDelivery');
+    expect(f.rpc).not.toContain('runtimeMemoryQuery:readMatches');
+  }
+  await expect(query.finalRecallDeliveryHandler(f.ctx,{reference:f.reference,bindings:split.bindings})).resolves.toMatchObject({version:1});
+  const witness=split.bindings.sources[0]!;
+  const stored=f.db.table('runtimeMemorySources').find(row=>(row.lineage as {sourceId:string}).sourceId===witness.sourceId)!;
+  stored.contentHash='f'.repeat(64);
+  await expect(query.finalRecallDeliveryHandler(f.ctx,{reference:f.reference,bindings:split.bindings})).rejects.toBeInstanceOf(ConvexError);
+  stored.contentHash=witness.contentHash;
+  f.grant.revokedAt=clock;
+  await expect(query.finalRecallDeliveryHandler(f.ctx,{reference:f.reference,bindings:split.bindings})).rejects.toBeInstanceOf(ConvexError);
+  expect(calls).toBe(0);
+});
 it('actual populated public API shares bounded evidence traversal and retains independent governed delivery',async()=>{
   const f=await populatedPublicFixture(false,true);f.rpc.length=0;
   const actual=await invoke(memory.recall,f.action as never,{...f.input,tenantId:f.reference.tenantId,memorySpaceId:f.reference.memorySpaceId}) as Awaited<ReturnType<CompleteRecallDelivery>>;

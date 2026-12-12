@@ -2,7 +2,7 @@
 import { v } from "convex/values";
 import { internalMutation } from "./_generated/server";
 import type { MutationCtx } from "./_generated/server";
-import type { AttributedFact } from "../src/domain/contracts";
+import type { AttributedFact, DerivedFact } from "../src/domain/contracts";
 import { canonicalModelJson } from "../src/domain/model-policy";
 import { semanticHash } from "../src/domain/profile";
 import { planBeliefs } from "../src/domain/belief-plan";
@@ -11,9 +11,10 @@ import { BELIEF_POLICY_VERSION } from "../src/domain/ingestion";
 import { runtimeAuthorityReference } from "./runtimeAuthSchema";
 import { ingestionStage } from "./runtimeIngestionSchema";
 import { ConvexMemoryRepository } from "./runtimeMemoryRepository";
-import { finishBeliefStage, requireStageCommit, ingestionDenied, identicalBelief } from "./runtimeIngestion";
+import { finishBeliefStage, requireStageCommit, ingestionDenied, identicalBelief, readIngestionBeliefs } from "./runtimeIngestion";
 import type { StageLease } from "./runtimeIngestion";
 import { enqueueFactProjection } from "./runtimeGraph";
+import { writeBenchmarkAssertions } from "./runtimeBenchmarkAssertions";
 
 export async function commitBeliefPlan(ctx: MutationCtx, args: StageLease & { planCanonical: string }) {
   const current = await requireStageCommit(ctx, args);
@@ -27,7 +28,7 @@ export async function commitBeliefPlan(ctx: MutationCtx, args: StageLease & { pl
   if (!extraction || extraction.state !== "complete" || !extraction.payloadCanonical) ingestionDenied("INVALID_STATE");
   const candidates = JSON.parse(extraction.payloadCanonical) as AttributedFact[];
   const repository = new ConvexMemoryRepository(ctx, args.reference, "write", ctx.db);
-  const existing = await repository.listFacts({ limit: 100 }); if (existing.length === 100) ingestionDenied("BELIEF_SCOPE_TOO_BROAD");
+  const existing = await readIngestionBeliefs(repository, current.source, candidates);
   // Include all consumed versions, even candidates which were not rewritten.
   for (const [factId, expected] of Object.entries(plan.expectedVersions ?? {})) {
     const fact = await ctx.db.query("facts").withIndex("by_runtime_scope_factId", q => q.eq("tenantId", current.event.tenantId).eq("memorySpaceId", current.event.memorySpaceId).eq("factId", factId)).unique();
@@ -49,16 +50,39 @@ export async function commitBeliefPlan(ctx: MutationCtx, args: StageLease & { pl
     const head = await ctx.db.query("runtimeBeliefHeads").withIndex("by_slot", q => q.eq("tenantId", current.event.tenantId).eq("memorySpaceId", current.event.memorySpaceId).eq("slotKey", entry.slotKey)).unique();
     if (head && head.sequence >= current.event.sequence && head.eventId !== current.event.eventId) ingestionDenied("BELIEF_ORDER_CONFLICT");
   }
-  const facts = plan.entries.flatMap(entry => entry.next ? [entry.next] : []);
+  // Same-source decisions see the earlier virtual facts. Preserve their
+  // history, then persist each ID once at its final version under the base CAS.
+  const currentFacts = new Map(existing.map(fact => [fact.factId, fact]));
+  const writes = new Map<string, DerivedFact>();
+  const versionSteps = new Map<string, number>();
+  const transitions = plan.entries.map(entry => {
+    const before = entry.targetFactId ? currentFacts.get(entry.targetFactId) : undefined;
+    const stagedSupersession = entry.decision.action === "SUPERSEDE" && before !== undefined && writes.has(before.factId);
+    if (entry.decision.action === "SUPERSEDE" && before) {
+      currentFacts.delete(before.factId);
+      if (stagedSupersession) {
+        writes.set(before.factId, { ...before, supersededBy: entry.next!.factId, version: before.version + 1, updatedAt: Date.now() });
+        versionSteps.set(before.factId, versionSteps.get(before.factId)! + 1);
+      }
+    }
+    if (entry.next) {
+      const { factId } = entry.next;
+      currentFacts.set(factId, entry.next);
+      writes.set(factId, entry.next);
+      versionSteps.set(factId, (versionSteps.get(factId) ?? 0) + 1);
+    }
+    return { entry, before, stagedSupersession };
+  });
+  const facts = [...writes.values()];
   const identity = { sourceId: current.source.lineage.sourceId, sourceEventId: current.source.lineage.sourceEventId,
     sourceRevision: current.source.lineage.sourceRevision, stage: "facts" as const, semanticPolicyVersion: BELIEF_POLICY_VERSION };
   const source = { sourceId: identity.sourceId, sourceEventId: identity.sourceEventId, sourceRevision: identity.sourceRevision };
-  const receipt = await repository.commitDerived({ source, identity, facts, expectedFactVersions: plan.expectedVersions });
+  const receipt = await repository.commitDerived({ source, identity, facts, expectedFactVersions: plan.expectedVersions }, versionSteps);
   if (!receipt.created) ingestionDenied("INGESTION_CONFLICT");
-  for (const entry of plan.entries) {
-    const before = entry.targetFactId ? existing.find(f => f.factId === entry.targetFactId) : undefined;
+  await writeBenchmarkAssertions(ctx, args.reference, current.event, current.source, facts);
+  for (const { entry, before, stagedSupersession } of transitions) {
     const factId = entry.next?.factId ?? entry.targetFactId!;
-    if (entry.decision.action === "SUPERSEDE") {
+    if (entry.decision.action === "SUPERSEDE" && !stagedSupersession) {
       const prior = await ctx.db.query("facts").withIndex("by_runtime_scope_factId", q => q.eq("tenantId", current.event.tenantId).eq("memorySpaceId", current.event.memorySpaceId).eq("factId", entry.targetFactId!)).unique();
       if (!prior || prior.version !== plan.expectedVersions[prior.factId]) ingestionDenied("FACT_VERSION_CONFLICT");
       await ctx.db.patch("facts", prior._id, { supersededBy: factId, version: prior.version + 1, updatedAt: Date.now() });
@@ -101,8 +125,7 @@ export const replan = internalMutation({ args: { reference: runtimeAuthorityRefe
     .eq("memorySpaceId", current.event.memorySpaceId).eq("eventId", current.event.eventId).eq("stage", "extract")).unique();
   if (!extraction || extraction.state !== "complete" || !extraction.payloadCanonical) ingestionDenied("INVALID_STATE");
   const candidates = JSON.parse(extraction.payloadCanonical) as AttributedFact[];
-  const existing = await new ConvexMemoryRepository(ctx, args.reference, "write", ctx.db).listFacts({ limit: 100 });
-  if (existing.length === 100) ingestionDenied("BELIEF_SCOPE_TOO_BROAD");
+  const existing = await readIngestionBeliefs(new ConvexMemoryRepository(ctx, args.reference, "write", ctx.db), current.source, candidates);
   // No historical paid decision is rebound to a different read-set. Equal
   // assertions are deterministic NONE; other conflicts require disposition.
   const plan = await planBeliefs({ eventId: current.event.eventId, sequence: current.event.sequence, source: current.source, candidates, existing,
