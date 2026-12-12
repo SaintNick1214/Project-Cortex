@@ -84,6 +84,36 @@ the environment output flag reaches the fixture script without native preloading
 Functional sparse checkouts omit captured `_goals` and `work` files. Their source
 evidence is preserved. Security scanning retains its full Git history.
 
+## Troubleshooting disposable CI targets
+
+In **Settings → Secrets and variables → Actions**, use these repository secrets
+for two distinct, approved disposable Convex development deployments.
+
+| Role | Deploy key | Deployment URL |
+| --- | --- | --- |
+| SDK | `CORTEX_CI_CONVEX_DEPLOY_KEY` | `CORTEX_CI_CONVEX_URL` |
+| CLI | `CORTEX_CI_CONVEX_DEPLOY_KEY_CLI` | `CORTEX_CI_CONVEX_URL_CLI` |
+
+Copy the full [development deploy key](https://docs.convex.dev/cli/deploy-key-types)
+(`dev:<deployment-name>|<token>`) without an assignment, quotes or whitespace.
+Never change a production key's prefix or print a key for debugging. Each URL
+must equal `https://<deployment-name>.convex.cloud` without a trailing slash.
+
+The [setup check](../scripts/ci/verify-disposable-targets.mjs) validates the
+`CORTEX_CI_DISPOSABLE_DEPLOYMENTS` repository variable (a JSON array of approved
+names), then checks SDK before CLI. It stops at the first error.
+
+- `CI_REQUIRES_DEVELOPMENT_DEPLOYMENT_KEY` names the role. `MISSING` means absent
+  or empty. `FORMAT` means the supplied value failed the development key syntax.
+- `CI_TARGET_NOT_APPROVED_DISPOSABLE` means the deployment name is outside the
+  allowlist. `CI_DEPLOYMENT_URL_MISMATCH` means the exact URL check failed.
+
+If a rerun repeats an error after a correction, check the repository entry's
+update time. [GitHub reads repository secrets when a run is queued](https://docs.github.com/en/actions/reference/security/secrets).
+On the next push to a trusted, ready PR with managed changes, verify a **new run
+ID** and the expected head SHA before comparing setup results. A higher attempt
+number on the old run alone cannot confirm which value was used.
+
 ## Security outcomes
 
 `Security Scans` requires actual CodeQL, Trivy, Gitleaks and Semgrep execution,
