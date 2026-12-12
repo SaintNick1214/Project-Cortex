@@ -32,6 +32,7 @@ describe("merged backend recursive additive distribution", () => {
     expect(text).toContain('from "../../_cortex/shared/domain/profile"');
     expect(await readFile(join(f.output, "_cortex/shared/domain/profile.ts"), "utf8")).toContain("3072");
     expect(manifest.tables).toEqual(["references", "runtime"]);
+    expect(manifest).toMatchObject({ dependencies: { convex: "1.46.0", "@types/node": "26.6.4" } });
     expect(manifest.files.some(file => file.path.includes("_generated/") || file.path.includes("runtimeDomain/"))).toBe(false);
     expect(manifest.files.find(file => file.path === "cliOperator/nested/admin.ts")).toMatchObject({sourcePath: "convex-dev/cliOperator/nested/admin.ts", sha256: createHash("sha256").update(text).digest("hex")});
   });
@@ -40,5 +41,16 @@ describe("merged backend recursive additive distribution", () => {
     await writeFile(join(f.source, "convex-dev/cliOperator/nested/admin.ts"), 'import { missing } from "../../lib/not-present"; export const get = missing;');
     await expect(f.build()).rejects.toThrow("Unresolved backend source import");
     expect(await readFile(join(f.output, "manifest.json"), "utf8")).toBe(before);
+  });
+  it("rejects an ambiguous Convex baseline before replacing the last complete distribution", async () => {
+    const f = await fixture();
+    await f.build();
+    const previous = await readFile(join(f.output, "manifest.json"), "utf8");
+    const file = join(f.source, "package.json");
+    const pkg = JSON.parse(await readFile(file, "utf8"));
+    pkg.peerDependencies.convex = ">=1.46.0 <2";
+    await writeFile(file, JSON.stringify(pkg));
+    await expect(f.build()).rejects.toThrow("deterministic SDK convex declaration");
+    expect(await readFile(join(f.output, "manifest.json"), "utf8")).toBe(previous);
   });
 });

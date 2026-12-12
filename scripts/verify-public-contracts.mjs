@@ -41,7 +41,10 @@ try {
     assert.equal(typeof graph.CypherProjectionConnector, 'function');
   }
   const manifest = JSON.parse(readFileSync(join(destination, 'dist/backend/v1/manifest.json'), 'utf8'));
-  assert.equal(manifest.sdkVersion, JSON.parse(readFileSync(join(destination, 'package.json'), 'utf8')).version);
+  const sdkPackage = JSON.parse(readFileSync(join(destination, 'package.json'), 'utf8'));
+  assert.equal(manifest.sdkVersion, sdkPackage.version);
+  assert.match(manifest.dependencies.convex, /^\d+\.\d+\.\d+$/);
+  assert.equal(manifest.dependencies.convex, sdkPackage.peerDependencies.convex.replace(/^[~^]/, ''));
   assert.ok(manifest.files.length > 0);
   const paths = new Set();
   for (const file of manifest.files) {

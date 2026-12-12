@@ -107,6 +107,7 @@ describe("real installer registry and binary", () => {
     );
     expect(manifest.scripts.build).toBe("tsc");
     expect(manifest.version).toBe("1.6.0");
+    expect(manifest.dependencies.convex).toBe(output.convexVersion);
     expect(fs.existsSync(path.join(directory, ".env.local"))).toBe(false);
     expect(fs.existsSync(path.join(directory, "convex/_generated"))).toBe(
       false,
@@ -143,6 +144,10 @@ describe("real installer registry and binary", () => {
     const result = run(["install", directory, ...options, "--format", "json"]);
     expect(result.status).toBe(0);
     expect(JSON.parse(result.stdout).functions).toBe("backend/nested");
+    expect(
+      JSON.parse(fs.readFileSync(path.join(directory, "package.json"), "utf8"))
+        .dependencies.convex,
+    ).toBe("1.51.2");
     const installed = tree(directory);
     for (const name of [
       ".env.local",

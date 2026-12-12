@@ -8,6 +8,14 @@ import ts from "typescript";
 const hash = (value) => crypto.createHash("sha256").update(value).digest("hex");
 const parse = (name, text) => ts.createSourceFile(name, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
 
+// Host projects install the exact baselines used to compile and run the backend.
+// A peer range in the SDK must not override the CLI's selected native executable.
+function dependencyBaseline(name, declaration) {
+  const match = typeof declaration === "string" ? /^(?:[~^])?((?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*))$/.exec(declaration) : null;
+  if (!match) throw new Error(`Backend distribution requires a deterministic SDK ${name} declaration (exact, caret or tilde base version).`);
+  return match[1];
+}
+
 /** Build in memory before publishing, so an ambiguous module mapping preserves the last bundle. */
 export async function buildBackendDistribution({ sourceRoot, outputRoot }) {
   const root = path.resolve(sourceRoot);
@@ -188,13 +196,12 @@ export async function buildBackendDistribution({ sourceRoot, outputRoot }) {
     entries.set("_cortex/http.ts", helper); origins.set("_cortex/http.ts", "convex-dev/http.ts"); sources.set("convex-dev/http.ts", httpSource);
   }
   const pkg = JSON.parse(await fs.readFile(path.join(root, "package.json"), "utf8"));
-  // Installed functions compile in the host, so its Node declarations are a
-  // required direct dependency too. Bind the approved SDK declaration's base
-  // version; ambiguous ranges fail before replacing the previous distribution.
-  const nodeTypesDeclaration = pkg.devDependencies?.["@types/node"];
-  const nodeTypes = typeof nodeTypesDeclaration === "string" ? /^(?:[~^])?((?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*))$/.exec(nodeTypesDeclaration) : null;
-  if (!nodeTypes) throw new Error("Backend distribution requires a deterministic SDK @types/node declaration (exact, caret or tilde base version).");
-  const manifest = { formatVersion: 1, distributionId: `cortex-backend-v1-sdk-${pkg.version}`, sdkVersion: pkg.version, tables: [...tableNames].sort(), components: componentNames, httpRoutes: httpRoutes.sort(), dependencies: { convex: pkg.peerDependencies.convex, ...pkg.dependencies, "@types/node": nodeTypes[1] }, files: [...entries].sort(([a], [b]) => a.localeCompare(b)).map(([name, text]) => ({ path: name, sha256: hash(text), sourcePath: origins.get(name), sourceSha256: hash(sources.get(origins.get(name))) })) };
+  const dependencies = {
+    ...pkg.dependencies,
+    convex: dependencyBaseline("convex", pkg.peerDependencies?.convex),
+    "@types/node": dependencyBaseline("@types/node", pkg.devDependencies?.["@types/node"]),
+  };
+  const manifest = { formatVersion: 1, distributionId: `cortex-backend-v1-sdk-${pkg.version}`, sdkVersion: pkg.version, tables: [...tableNames].sort(), components: componentNames, httpRoutes: httpRoutes.sort(), dependencies, files: [...entries].sort(([a], [b]) => a.localeCompare(b)).map(([name, text]) => ({ path: name, sha256: hash(text), sourcePath: origins.get(name), sourceSha256: hash(sources.get(origins.get(name))) })) };
   await fs.rm(output, { recursive: true, force: true });
   for (const [name, text] of entries) { await fs.mkdir(path.dirname(path.join(output, name)), { recursive: true }); await fs.writeFile(path.join(output, name), text); }
   await fs.writeFile(path.join(output, "manifest.json"), JSON.stringify(manifest, null, 2) + "\n");

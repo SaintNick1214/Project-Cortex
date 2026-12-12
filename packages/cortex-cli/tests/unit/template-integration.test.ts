@@ -41,6 +41,8 @@ describe("current canonical catalog prospective integration",()=>{
     const parent=await root(),target=path.join(parent,"prospective"),before=await tree(parent);
     const prepared=await prepareTemplateInit(target,id,inputs());
     expect(prepared.template.version).toBe("1.6.0");
+    const app = JSON.parse(Buffer.from(prepared.baseline.files["package.json"].content, "base64").toString());
+    expect(app.dependencies.convex).toBe("1.51.2");
     const integration=await prepareTemplateIntegration(prepared,{dryRun:true,graph:"none"});
     expect(integration?.summary).toMatchObject({sdkVersion:"0.50.0",convexVersion:"1.51.2",packageManager:id==="chat-sdk"?"pnpm":"npm"});
     expect(integration?.summary?.conflicts).toEqual([]);
