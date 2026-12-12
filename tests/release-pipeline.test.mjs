@@ -500,7 +500,7 @@ function proofFixture() {
       else if (url.pathname.endsWith(`/analyses/${role.analysis.id}`)) data = options.format === 'sarif' ? role.server : role.analysis;
       else if (url.pathname.includes('/sarifs/')) data = role.processing;
       else if (url.pathname.includes('/contents/')) {
-        const path = url.pathname.split('/contents/')[1], text = path.endsWith('security.yml') ? role.workflow : path.endsWith('codeql-config.yml') ? role.config : role.setup, bytes = Buffer.from(text);
+        const path = url.pathname.split('/contents/')[1], text = path === pythonFile ? role.pythonBytes ?? pythonBytes : path.endsWith('security.yml') ? role.workflow : path.endsWith('codeql-config.yml') ? role.config : role.setup, bytes = Buffer.from(text);
         data = { type: 'file', path, encoding: 'base64', content: bytes.toString('base64'), size: bytes.length, sha: createHash('sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex') };
       } else assert.fail(`Unexpected native route ${path}`);
     }
@@ -4318,6 +4318,10 @@ function syntheticEngineRole(role, engine = '2.27.4', cleanup = false) {
     if (engine === '2.27.4' || cleanup) driver.notifications.push({ id: syntheticCleanupId });
   }
   role.analysis.tool.version = engine;
+  if (engine === '2.27.6') Object.assign(role.report.runs[0].invocations[0].toolExecutionNotifications.find(n => n.descriptor.id === 'codeql-action/overlay-disabled'), {
+    message: { text: '' }, timeUtc: '2026-11-02T10:00:30.123Z',
+    properties: { attributes: { reason: 'overall-feature-not-enabled' }, visibility: { statusPage: false, telemetry: true } },
+  });
   if (cleanup) role.report.runs[0].invocations[0].toolExecutionNotifications.push({
     message: { text: '' }, level: 'none', timeUtc: '2026-11-02T10:00:30.123Z',
     descriptor: { id: syntheticCleanupId, index: 4 },
@@ -4334,7 +4338,7 @@ const syntheticCleanupNote = role => role.report.runs[0].invocations[0].toolExec
 
 test('SYNTHETIC supported engine list is explicit and frozen while the legacy fixture engine stays pinned', () => {
   assert.equal(sourcePolicy.engine, '2.27.3');
-  assert.deepEqual(sourcePolicy.engines, ['2.27.3', '2.27.4']);
+  assert.deepEqual(sourcePolicy.engines, ['2.27.3', '2.27.4', '2.27.6']);
   assert.equal(Object.isFrozen(sourcePolicy), true); assert.equal(Object.isFrozen(sourcePolicy.engines), true);
   assert.throws(() => sourcePolicy.engines.push('2.27.5'), TypeError);
   assert.throws(() => sourcePolicy.engines[0] = '2.27.5', TypeError);
@@ -4343,7 +4347,7 @@ test('SYNTHETIC supported engine list is explicit and frozen while the legacy fi
 });
 
 test('SYNTHETIC legacy and successor pairs retain complete coverage and original findings with optional cleanup', async () => {
-  for (const [engine, cleanup] of [['2.27.3', false], ['2.27.4', false], ['2.27.4', true]]) {
+  for (const [engine, cleanup] of [['2.27.3', false], ['2.27.4', false], ['2.27.4', true], ['2.27.6', false]]) {
     const f = syntheticEngineFixture(engine, cleanup);
     const originals = canonical([f.current.report, f.current.server, f.baseline.report, f.baseline.server]);
     const bytes = [f.current, f.baseline].map(role => [digest(role.zip), digest(role.serverBytes)]);
@@ -4363,7 +4367,7 @@ test('SYNTHETIC legacy and successor pairs retain complete coverage and original
 });
 
 test('SYNTHETIC unlisted future and malformed engine versions cannot qualify either source role', async () => {
-  for (const engine of ['2.27.2', '2.27.5', '2.28.0', '3.0.0', '2.27.4.0', 'v2.27.4', '2.27.4\n', '', null, 2.274]) {
+  for (const engine of ['2.27.2', '2.27.5', '2.27.7', '2.28.0', '3.0.0', '2.27.4.0', 'v2.27.4', '2.27.4\n', '', null, 2.274]) {
     const f = syntheticEngineFixture(engine);
     for (const role of [f.current, f.baseline]) assert.throws(() => validateNativeRole(role, role.sourceSha), /Source proof/);
     await assert.rejects(publicOutcome(f), /Source proof/);
@@ -4387,6 +4391,74 @@ test('SYNTHETIC native server and analysis engines must agree per role in either
     assert.equal(validateNativeRole(f.baseline, prior).run.tool.driver.semanticVersion, engine);
     assert.throws(() => compareNativeProof(f.current, f.baseline, f.comparison), /complete native\/server tool\/catalog changed/);
     await assert.rejects(publicOutcome(f), /complete native\/server tool\/catalog changed/);
+  }
+});
+
+const pythonFile = 'scripts/benchmarks/cortex-integrated/runner/source_packing.py';
+const pythonBytes = readFileSync(new URL('../' + pythonFile, import.meta.url));
+const pythonNoteId = 'cli/expected-extracted-files/python';
+const notesFor = role => role.report.runs[0].invocations[0].toolExecutionNotifications;
+function pythonFixture() {
+  const f = syntheticEngineFixture('2.27.6');
+  for (const role of [f.current, f.baseline]) {
+    const run = role.report.runs[0], location = { uri: pythonFile, uriBaseId: '%SRCROOT%', index: run.artifacts.length };
+    const index = run.tool.driver.notifications.length;
+    for (const report of [role.report, role.server]) report.runs[0].tool.driver.notifications.push({ id: pythonNoteId });
+    run.artifacts.push({ location });
+    notesFor(role).push({
+      message: { text: '' }, level: 'none', descriptor: { id: pythonNoteId, index },
+      locations: [{ physicalLocation: { artifactLocation: location } }], properties: { formattedMessage: { text: '' } },
+    });
+    role.pythonSourceSha256 = digest(pythonBytes);
+    sealRole(role);
+  }
+  return f;
+}
+
+test('SYNTHETIC 2.27.6 verifies the separately reviewed bytes at both commits without JS coverage credit', async () => {
+  const f = pythonFixture(), result = await publicOutcome(f);
+  assert.equal(result.ready, true);
+  assert.deepEqual(result.qualification.findings.separatePython, { path: pythonFile, sha256: digest(pythonBytes) });
+  assert.deepEqual(f.requests.filter(r => r.path.includes('/contents/' + pythonFile)).map(r => r.path.split('?ref=')[1]).sort(), [sha, prior].sort());
+  for (const role of [f.current, f.baseline]) {
+    const proof = validateNativeRole(role, role.sourceSha);
+    assert.deepEqual(proof.extracted, ['.github/workflows/security.yml', 'scripts/b.mjs', 'src/a.ts']);
+    assert.throws(() => nativeCoverage(role.report, role.log), /unreviewed/);
+  }
+});
+
+test('SYNTHETIC 2.27.6 fails closed on other sources, lost extraction, engine drift and new findings', async () => {
+  const changes = [
+    role => { role.pythonBytes = Buffer.concat([Buffer.from([239, 187, 191]), pythonBytes]); },
+    role => { notesFor(role).at(-1).locations[0].physicalLocation.artifactLocation.uri = 'src/other.py'; },
+    role => { notesFor(role).at(-1).locations[0].physicalLocation.artifactLocation.uri = pythonFile.replace('source', '%73ource'); },
+    role => { notesFor(role).at(-1).locations[0].physicalLocation.artifactLocation.uri = 'src/a.ts'; },
+    role => { notesFor(role).at(-1).properties.formattedMessage.text = 'unexpected'; },
+    role => { notesFor(role).at(-1).descriptor.id = role.report.runs[0].tool.driver.notifications.at(-1).id = 'cli/expected-extracted-files/ruby'; },
+    role => { notesFor(role).push(structuredClone(notesFor(role).at(-1))); },
+    role => { notesFor(role).pop(); },
+    role => { notesFor(role).splice(3, 1); },
+    role => { notesFor(role)[3].locations = notesFor(role).at(-1).locations; },
+    role => { notesFor(role).find(n => n.descriptor.id === 'codeql-action/overlay-disabled').properties.attributes.reason = 'other'; },
+    role => { notesFor(role).find(n => n.descriptor.id === 'codeql-action/overlay-disabled').timeUtc = '2026-11-02T10:06:00Z'; },
+    role => { role.server.runs[0].tool.driver.semanticVersion = '2.27.4'; },
+    role => { role.analysis.tool.version = '2.27.4'; },
+    role => { role.report.runs[0].results[0].message.text = 'modified'; },
+    role => { role.server.runs[0].results[0].message.text = 'modified'; },
+  ];
+  for (const name of ['current', 'baseline']) for (const change of changes) {
+    const f = pythonFixture(), role = f[name];
+    change(role); sealRole(role);
+    await assert.rejects(publicOutcome(f), /Source proof/, name + ' ' + change);
+  }
+  for (const engine of ['2.27.3', '2.27.4']) for (const name of ['current', 'baseline']) {
+    const f = syntheticEngineFixture('2.27.6');
+    f[name] = syntheticEngineFixture(engine)[name];
+    await assert.rejects(publicOutcome(f), /tool\/catalog changed/);
+  }
+  for (const file of [{ filename: pythonFile, status: 'modified' }, { filename: 'other.py', previous_filename: pythonFile, status: 'renamed' }]) {
+    const f = pythonFixture(); f.comparison.files.push(file);
+    await assert.rejects(publicOutcome(f), /Python source changed/);
   }
 });
 
@@ -4541,8 +4613,8 @@ function syntheticUploadLog(role, times, order = [0, 1, 2]) {
   role.log = [...lines, ...order.map(index => upload[index].replace(/^[^ ]+ /, `2026-11-02T${times[index]}Z `))].join('\n');
 }
 
-test('SYNTHETIC both supported engines qualify complete roles when only the digest predates API creation', async () => {
-  for (const engine of ['2.27.3', '2.27.4']) {
+test('SYNTHETIC supported engines qualify complete roles when only the digest predates API creation', async () => {
+  for (const engine of sourcePolicy.engines) {
     const f = syntheticEngineFixture(engine), originals = canonical([f.current.report, f.current.server, f.baseline.report, f.baseline.server]);
     const bytes = [f.current, f.baseline].map(role => [digest(role.zip), digest(role.serverBytes)]);
     for (const role of [f.current, f.baseline]) {
@@ -4562,7 +4634,7 @@ test('SYNTHETIC both supported engines qualify complete roles when only the dige
 });
 
 test('SYNTHETIC ordered equal-time upload markers qualify within the unchanged whole update second', async () => {
-  for (const engine of ['2.27.3', '2.27.4']) for (const at of ['10:05:02.200', '10:05:02.999']) {
+  for (const engine of sourcePolicy.engines) for (const at of ['10:05:02.200', '10:05:02.999']) {
     const f = syntheticEngineFixture(engine);
     for (const role of [f.current, f.baseline]) {
       syntheticUploadLog(role, [at, at, at]);
@@ -4577,7 +4649,7 @@ test('SYNTHETIC ordered equal-time upload markers qualify within the unchanged w
 
 test('SYNTHETIC every noncausal upload permutation refuses even with identical timestamps', async () => {
   const orders = [[1, 0, 2], [0, 2, 1], [2, 1, 0], [1, 2, 0], [2, 0, 1]];
-  for (const engine of ['2.27.3', '2.27.4']) for (const name of ['current', 'baseline']) for (const order of orders) {
+  for (const engine of sourcePolicy.engines) for (const name of ['current', 'baseline']) for (const order of orders) {
     const f = syntheticEngineFixture(engine), role = f[name], before = digest(role.zip), label = `${engine}/${name}/${order.join(',')}`;
     syntheticUploadLog(role, ['10:05:02.200', '10:05:02.200', '10:05:02.200'], order);
     assert.throws(() => validateNativeRole(role, role.sourceSha), /upload markers contradict causal order/, label);
@@ -4588,7 +4660,7 @@ test('SYNTHETIC every noncausal upload permutation refuses even with identical t
 
 test('SYNTHETIC each missing or duplicated upload marker refuses for either complete source role', async () => {
   const orders = [[1, 2], [0, 2], [0, 1], [0, 0, 1, 2], [0, 1, 1, 2], [0, 1, 2, 2]];
-  for (const engine of ['2.27.3', '2.27.4']) for (const name of ['current', 'baseline']) for (const order of orders) {
+  for (const engine of sourcePolicy.engines) for (const name of ['current', 'baseline']) for (const order of orders) {
     const f = syntheticEngineFixture(engine), role = f[name], before = digest(role.zip), label = `${engine}/${name}/${order.join(',')}`;
     syntheticUploadLog(role, ['10:05:02.200', '10:05:02.200', '10:05:02.200'], order);
     assert.throws(() => validateNativeRole(role, role.sourceSha), /Source proof/, label);
@@ -4609,7 +4681,7 @@ test('SYNTHETIC digest phase artifact-end and both final-marker bounds retain or
     ['completed outside upload step', ['10:05:01.900', '10:05:02.200', '10:05:03.000']],
     ['backwards upload timestamp', ['10:05:02.100', '10:05:02.300', '10:05:02.200']],
   ];
-  for (const engine of ['2.27.3', '2.27.4']) for (const name of ['current', 'baseline']) for (const [label, times, phaseEnd] of changes) {
+  for (const engine of sourcePolicy.engines) for (const name of ['current', 'baseline']) for (const [label, times, phaseEnd] of changes) {
     const f = syntheticEngineFixture(engine), role = f[name], before = digest(role.zip);
     if (phaseEnd) role.job.steps.find(step => step.name === 'Preserve CodeQL results').completed_at = `2026-11-02T${phaseEnd}Z`;
     syntheticUploadLog(role, times);
@@ -4628,7 +4700,7 @@ test('SYNTHETIC causal pre-creation digest never relaxes exact upload digest nam
     ['completed ID', role => role.log.replace(`Artifact ID is ${role.artifact.id}`, `Artifact ID is ${role.artifact.id + 1}`)],
     ['completed name', role => role.log.replace(`Artifact ${role.artifact.name} has been`, `Artifact ${role.artifact.name}-other has been`)],
   ];
-  for (const engine of ['2.27.3', '2.27.4']) for (const name of ['current', 'baseline']) for (const [label, change] of changes) {
+  for (const engine of sourcePolicy.engines) for (const name of ['current', 'baseline']) for (const [label, change] of changes) {
     const f = syntheticEngineFixture(engine), role = f[name], before = digest(role.zip);
     syntheticUploadLog(role, ['10:05:01.900', '10:05:02.200', '10:05:02.300']); role.log = change(role);
     assert.throws(() => validateNativeRole(role, role.sourceSha), /Source proof/, `${engine}/${name}/${label}`);
@@ -4696,6 +4768,54 @@ function syntheticDeliveryUploadFixture(times = ['09:01:00.900', '09:01:01.200',
   f.deliveryLog = [lines[0], ...order.map(index => markers[index].replace(/^[^ ]+ /, `2026-11-02T${times[index]}Z `))].join('\n');
   return f;
 }
+
+const uploaderSha = 'ea165f8d65b6e75b540449e92b4886f43607fa02';
+function acknowledgedUpload() {
+  const f = syntheticDeliveryUploadFixture();
+  function logOf(log, artifact, run, second) {
+    const lines = log.split('\n'), prefix = lines.slice(0, lines.findIndex(line => line.includes('SHA256 digest of uploaded artifact zip')));
+    const stamp = (offset, text) => `2026-11-02T${second}${offset}Z ${text}`;
+    return [
+      ...prefix, stamp('1.740', 'Finished uploading artifact content to blob storage!'),
+      stamp('1.740', `SHA256 digest of uploaded artifact zip is ${artifact.digest.slice(7)}`),
+      stamp('1.741', 'Finalizing artifact upload'),
+      stamp('2.117', `Artifact ${artifact.name}.zip successfully finalized. Artifact ID ${artifact.id}`),
+      stamp('2.117', `Artifact ${artifact.name} has been successfully uploaded! Final size is ${artifact.size_in_bytes} bytes. Artifact ID is ${artifact.id}`),
+      stamp('2.118', `Artifact download URL: https://github.com/${sourcePolicy.repository}/actions/runs/${run.id}/artifacts/${artifact.id}`),
+    ].join('\n');
+  }
+  for (const role of [f.current, f.baseline]) {
+    role.artifact.created_at = role.artifact.updated_at = '2026-11-02T10:05:01Z';
+    role.log = logOf(role.log, role.artifact, role.run, '10:05:0').replace(`'actions/upload-artifact@v4' (SHA:${'e'.repeat(40)}`, `'actions/upload-artifact@v4' (SHA:${uploaderSha}`);
+  }
+  const download = `2026-11-02T09:00:01Z Download action repository 'actions/upload-artifact@v4' (SHA:${uploaderSha})\n`;
+  f.deliveryLog = download + logOf(f.deliveryLog, f.deliveryArtifact, f.ownRuns[0], '09:01:0');
+  return f;
+}
+test('SYNTHETIC only a complete, subsecond upload exchange can acknowledge the prior second', async () => {
+  const ok = acknowledgedUpload(), cache = new Map();
+  for (let i = 0; i < 2; i++) assert.equal((await publicOutcome(ok, cache)).ready, true);
+  for (const name of ['current', 'baseline', 'delivery']) for (const mutate of [
+    log => log.replace(uploaderSha, 'a'.repeat(40)),
+    log => log.replace('Finalizing artifact upload', 'missing request'),
+    log => log.replace('1.741Z Finalizing', '2.020Z Finalizing'),
+    log => log.replace('2.118Z Artifact download', '2.741Z Artifact download'),
+    log => log.replace('Finished uploading artifact content', 'unknown upload'),
+    log => log.replace(/(.*Finalizing artifact upload)/, '$1\n$1'),
+    log => log.replace(/(.*Artifact download URL:.*)/, '$1\n$1'),
+    log => log.replace('/artifacts/', '/other/'),
+    log => log.replace('/runs/', '/other/'),
+    log => log.replace('Final size is ', 'Final size is 1'),
+    log => log.replace('successfully finalized. Artifact ID ', 'successfully finalized. Artifact ID 1'),
+    log => log.replace('SHA256 digest of uploaded artifact zip is ', 'SHA256 digest of uploaded artifact zip is 0'),
+    log => log.replace('2.118Z Artifact download', '3.000Z Artifact download'),
+  ]) {
+    const f = acknowledgedUpload();
+    if (name === 'delivery') f.deliveryLog = mutate(f.deliveryLog);
+    else f[name].log = mutate(f[name].log);
+    await assert.rejects(publicOutcome(f), /Source proof/, name + ' ' + mutate);
+  }
+});
 
 test('delivery upload accepts a causal pre-finalization digest through complete readiness and cache', async () => {
   for (const times of [undefined, Array(4).fill('09:01:01.200')]) {
