@@ -8,6 +8,7 @@ import { ConvexHttpClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
 import { ConvexError } from "convex/values";
 import { verifyDisposableCiTargets } from "./verify-disposable-targets.mjs";
+import { isDisposableUrl } from "./disposable-deployments.ts";
 
 const execute = promisify(execFile);
 const fail = code => { throw new Error(code); };
@@ -96,7 +97,7 @@ export function operator(env, kind, cwd = process.cwd(), run = execute) {
         cwd, timeout: 60000, maxBuffer: 1024 * 1024,
         // Operator subprocesses never receive the issuer private key, JWTs or provider credentials.
         env: { PATH: process.env.PATH, HOME: process.env.HOME, CI: "true", CONVEX_URL: deploymentUrl,
-          CONVEX_DEPLOY_KEY: key, CONVEX_DEPLOYMENT: `dev:${target.deploymentName}` },
+          CONVEX_DEPLOY_KEY: key, CONVEX_DEPLOYMENT: `${target.deploymentType}:${target.deploymentName}` },
       });
     } catch { fail("CI_FIXTURE_OPERATOR_CALL_FAILED"); }
     // Convex prints nothing for a successful null result. Only this known
@@ -176,7 +177,7 @@ export function fixtureEnvironment(env, kind) {
   const url = env[`CONVEX_URL${suffix}`];
   let approved;
   try { approved = JSON.parse(env.CORTEX_CI_DISPOSABLE_DEPLOYMENTS); } catch { fail("CI_DISPOSABLE_TARGET_ALLOWLIST_REQUIRED"); }
-  if (!Array.isArray(approved) || !approved.some(name => url === `https://${name}.convex.cloud`)) fail("CI_TARGET_NOT_APPROVED_DISPOSABLE");
+  if (!isDisposableUrl(approved, url)) fail("CI_TARGET_NOT_APPROVED_DISPOSABLE");
   return { CORTEX_TEST_ENV_MODE: "explicit", CONVEX_URL: url,
     CORTEX_TEST_FIXTURE: JSON.stringify({ ...plan, deploymentUrl: url }),
     CORTEX_TEST_AUTH_TOKEN: issueFixtureToken(env, kind, "owner"),

@@ -97,13 +97,13 @@ jobs:
           GITHUB_TOKEN: '${{ github.token }}'
           CI_CANDIDATE_SHA: '${{ inputs.candidate-sha }}'
         run: node scripts/ci-managed.mjs freshness
-      - name: Require explicitly approved disposable development targets
+      - name: Require explicitly approved disposable CI targets
         run: node scripts/ci/verify-disposable-targets.mjs
       - name: Write public CI JWT verification config (preserve existing host auth)
         run: node scripts/ci/runtime-fixtures.mjs auth-config
-      - name: Deploy SDK Convex backend to guarded dev target
+      - name: Deploy SDK Convex backend to guarded CI target
         run: npx convex deploy --yes
-      - name: Deploy CLI Convex backend to guarded distinct dev target
+      - name: Deploy CLI Convex backend to guarded distinct CI target
         run: npx convex deploy --yes
         env:
           CONVEX_URL: '${{ secrets.CORTEX_CI_CONVEX_URL_CLI }}'

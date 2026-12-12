@@ -7,6 +7,7 @@ import type { ChatTransport, UIMessage, UIMessageChunk } from "ai";
 import { CortexRuntimeClient } from "@cortexmemory/sdk/runtime";
 import type { RuntimeRunHandle } from "@cortexmemory/sdk/runtime";
 import { actualRuntimeFixture, fixtureToken } from "../../../../tests/helpers/runtime-fixtures";
+import { isDisposableUrl } from "../../../../scripts/ci/disposable-deployments";
 import { CortexRemoteTransport } from "@cortexmemory/vercel-ai-provider/remote";
 
 function configuration() {
@@ -21,7 +22,7 @@ function configuration() {
   let allowed: unknown;
   try { allowed = JSON.parse(process.env.CORTEX_CI_DISPOSABLE_DEPLOYMENTS ?? ""); }
   catch { throw new Error("REMOTE_ACTUAL_DISPOSABLE_ALLOWLIST_REQUIRED"); }
-  if (!Array.isArray(allowed) || !allowed.some(name => fixture.deploymentUrl === `https://${name}.convex.cloud`)) {
+  if (!isDisposableUrl(allowed, fixture.deploymentUrl)) {
     throw new Error("REMOTE_ACTUAL_TARGET_NOT_ALLOWLISTED");
   }
   const agentId = process.env.CORTEX_TEST_REMOTE_AGENT_ID;

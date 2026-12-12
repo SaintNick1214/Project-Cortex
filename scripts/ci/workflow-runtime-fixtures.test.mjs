@@ -8,7 +8,7 @@ const source = readFileSync(new URL("../../.github/workflows/pr-checks.yml", imp
 const managedSource = readFileSync(new URL("../../.github/workflows/managed-ci.yml", import.meta.url), "utf8");
 const workflow = yaml.load(source), managed = yaml.load(managedSource), jobs = { ...workflow.jobs, ...managed.jobs };
 
-test("workflow parses and guards both development targets before auth writes or service effects", () => {
+test("workflow parses and guards both disposable targets before auth writes or service effects", () => {
   const steps = jobs["setup-and-purge"].steps;
   const guard = steps.findIndex(step => step.run === "node scripts/ci/verify-disposable-targets.mjs");
   assert.ok(guard >= 0);
@@ -20,6 +20,9 @@ test("workflow parses and guards both development targets before auth writes or 
   assert.equal((source + managedSource).includes("admin:clearTable"), false);
   assert.equal(jobs["setup-and-purge"].env.CONVEX_DEPLOY_KEY, "${{ secrets.CORTEX_CI_CONVEX_DEPLOY_KEY }}");
   assert.equal(jobs["setup-and-purge"].env.CONVEX_DEPLOY_KEY_CLI, "${{ secrets.CORTEX_CI_CONVEX_DEPLOY_KEY_CLI }}");
+  for (const job of ["setup-and-purge", "cleanup-runtime-fixtures", "test-typescript", "test-cli", "test-vercel-ai-provider"]) {
+    assert.equal(jobs[job].env.CORTEX_CI_DISPOSABLE_DEPLOYMENTS, "${{ vars.CORTEX_CI_DISPOSABLE_DEPLOYMENTS }}");
+  }
 });
 
 test("consumer jobs issue scoped JWTs without operator keys and preserve honest complete discovery", () => {
