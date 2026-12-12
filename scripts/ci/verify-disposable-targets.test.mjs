@@ -57,9 +57,9 @@ test("guard CLI uses only fixed failure labels in deterministic validation order
     [{ CORTEX_CI_DISPOSABLE_DEPLOYMENTS: "[]" }, "CI_DISPOSABLE_TARGET_ALLOWLIST_INVALID"],
     [{ CONVEX_DEPLOY_KEY: undefined }, "CI_REQUIRES_DEVELOPMENT_DEPLOYMENT_KEY SDK MISSING"],
     [{ CONVEX_DEPLOY_KEY: "" }, "CI_REQUIRES_DEVELOPMENT_DEPLOYMENT_KEY SDK MISSING"],
-    [{ CONVEX_DEPLOY_KEY: valid().CONVEX_DEPLOY_KEY + " " }, "CI_REQUIRES_DEVELOPMENT_DEPLOYMENT_KEY SDK FORMAT"],
+    [{ CONVEX_DEPLOY_KEY: valid().CONVEX_DEPLOY_KEY + " " }, "CI_REQUIRES_DEVELOPMENT_DEPLOYMENT_KEY SDK FORMAT WHITESPACE"],
     [{ CONVEX_DEPLOY_KEY_CLI: "" }, "CI_REQUIRES_DEVELOPMENT_DEPLOYMENT_KEY CLI MISSING"],
-    [{ CONVEX_DEPLOY_KEY_CLI: "incomplete" }, "CI_REQUIRES_DEVELOPMENT_DEPLOYMENT_KEY CLI FORMAT"],
+    [{ CONVEX_DEPLOY_KEY_CLI: "incomplete" }, "CI_REQUIRES_DEVELOPMENT_DEPLOYMENT_KEY CLI FORMAT TYPE"],
     [{ CONVEX_URL: valid().CONVEX_URL + "/", CONVEX_DEPLOY_KEY_CLI: "" }, "CI_DEPLOYMENT_URL_MISMATCH SDK"],
     [{ CONVEX_URL_CLI: valid().CONVEX_URL_CLI + "/" }, "CI_DEPLOYMENT_URL_MISMATCH CLI"],
     [{ CONVEX_DEPLOY_KEY: valid().CONVEX_DEPLOY_KEY.replace("owned", "unlisted") }, "CI_TARGET_NOT_APPROVED_DISPOSABLE SDK"],
@@ -69,6 +69,33 @@ test("guard CLI uses only fixed failure labels in deterministic validation order
     assert.equal(child.status, 1);
     assert.equal(child.stdout, "");
     assert.equal(child.stderr.trim(), reason);
+  }
+});
+
+test("rejected development keys report only fixed categories for both roles", () => {
+  for (const [role, field] of [["SDK", "CONVEX_DEPLOY_KEY"], ["CLI", "CONVEX_DEPLOY_KEY_CLI"]]) {
+    const key = valid()[field];
+    for (const [value, detail] of [
+      [key + "\r\n", "WHITESPACE"],
+      ['"' + key + '"', "WRAPPER"],
+      ["export CONVEX_DEPLOY_KEY=" + key, "WRAPPER"],
+      [key.replace("dev:", "prod:"), "TYPE"],
+      [key.replace("dev:", "preview:"), "TYPE"],
+      [key.slice(4), "TYPE"],
+      [key.replace("|", ""), "DELIMITER"],
+      [key + "|extra", "DELIMITER"],
+      [key.replace("owned-", "bad_"), "DEPLOYMENT_NAME"],
+      [key.replace("synthetic-secret", ""), "TOKEN_MISSING"],
+    ]) {
+      const env = { ...valid(), [field]: value };
+      const code = "CI_REQUIRES_DEVELOPMENT_DEPLOYMENT_KEY";
+      assert.throws(() => verifyDisposableCiTargets(env), error =>
+        error.message === code && error.role === role && error.reason === "FORMAT" && error.detail === detail);
+      const child = runGuard(env);
+      assert.equal(child.status, 1);
+      assert.equal(child.stdout, "");
+      assert.equal(child.stderr.trim(), [code, role, "FORMAT", detail].join(" "));
+    }
   }
 });
 
