@@ -30,6 +30,8 @@ export const runtimeExportUnsupportedReasons = {
   runtimeConversationShares: "managedConversationAuthorityRequiresRuntimeExportProtocol",
   runtimeConversationSnapshots: "managedConversationAuthorityRequiresRuntimeExportProtocol",
   runtimeConversations: "managedConversationAuthorityRequiresRuntimeExportProtocol",
+  runtimeFactAssertionHeads: "versionedFactAssertionsRequireRuntimeExportProtocol",
+  runtimeFactAssertionVersions: "versionedFactAssertionsRequireRuntimeExportProtocol",
   runtimeGraphConnectors: "remoteProjectionAndLeaseStateIsNotLegacyUserContent",
   runtimeGraphDependencies: "remoteProjectionAndLeaseStateIsNotLegacyUserContent",
   runtimeGraphOutbox: "remoteProjectionAndLeaseStateIsNotLegacyUserContent",
