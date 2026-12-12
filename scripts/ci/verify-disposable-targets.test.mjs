@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 import { verifyDisposableCiTargets } from "./verify-disposable-targets.mjs";
 
 const valid = () => ({
@@ -43,4 +45,38 @@ test("rejects target URL substitution", () => {
 test("requires isolated SDK and CLI targets", () => {
   const env = valid(); env.CONVEX_DEPLOY_KEY_CLI = env.CONVEX_DEPLOY_KEY; env.CONVEX_URL_CLI = env.CONVEX_URL;
   assert.throws(() => verifyDisposableCiTargets(env), /CI_REQUIRES_ISOLATED_SDK_AND_CLI_TARGETS/);
+});
+
+const runGuard = env => spawnSync(process.execPath, [
+  fileURLToPath(new URL("./verify-disposable-targets.mjs", import.meta.url)),
+], { env, encoding: "utf8", timeout: 10000, windowsHide: true });
+
+test("guard CLI uses only fixed failure labels in deterministic validation order", () => {
+  for (const [overrides, reason] of [
+    [{ CORTEX_CI_DISPOSABLE_DEPLOYMENTS: "{" }, "CI_DISPOSABLE_TARGET_ALLOWLIST_REQUIRED"],
+    [{ CORTEX_CI_DISPOSABLE_DEPLOYMENTS: "[]" }, "CI_DISPOSABLE_TARGET_ALLOWLIST_INVALID"],
+    [{ CONVEX_DEPLOY_KEY: undefined }, "CI_REQUIRES_DEVELOPMENT_DEPLOYMENT_KEY SDK MISSING"],
+    [{ CONVEX_DEPLOY_KEY: "" }, "CI_REQUIRES_DEVELOPMENT_DEPLOYMENT_KEY SDK MISSING"],
+    [{ CONVEX_DEPLOY_KEY: valid().CONVEX_DEPLOY_KEY + " " }, "CI_REQUIRES_DEVELOPMENT_DEPLOYMENT_KEY SDK FORMAT"],
+    [{ CONVEX_DEPLOY_KEY_CLI: "" }, "CI_REQUIRES_DEVELOPMENT_DEPLOYMENT_KEY CLI MISSING"],
+    [{ CONVEX_DEPLOY_KEY_CLI: "incomplete" }, "CI_REQUIRES_DEVELOPMENT_DEPLOYMENT_KEY CLI FORMAT"],
+    [{ CONVEX_URL: valid().CONVEX_URL + "/", CONVEX_DEPLOY_KEY_CLI: "" }, "CI_DEPLOYMENT_URL_MISMATCH SDK"],
+    [{ CONVEX_URL_CLI: valid().CONVEX_URL_CLI + "/" }, "CI_DEPLOYMENT_URL_MISMATCH CLI"],
+    [{ CONVEX_DEPLOY_KEY: valid().CONVEX_DEPLOY_KEY.replace("owned", "unlisted") }, "CI_TARGET_NOT_APPROVED_DISPOSABLE SDK"],
+    [{ CONVEX_DEPLOY_KEY_CLI: valid().CONVEX_DEPLOY_KEY, CONVEX_URL_CLI: valid().CONVEX_URL }, "CI_REQUIRES_ISOLATED_SDK_AND_CLI_TARGETS"],
+  ]) {
+    const child = runGuard({ ...valid(), ...overrides });
+    assert.equal(child.status, 1);
+    assert.equal(child.stdout, "");
+    assert.equal(child.stderr.trim(), reason);
+  }
+});
+
+test("guard CLI omits key-derived selectors on success", () => {
+  const child = runGuard(valid());
+  assert.equal(child.status, 0);
+  assert.equal(child.stderr, "");
+  assert.deepEqual(JSON.parse(child.stdout), {
+    version: 1, status: "APPROVED_DEVELOPMENT_SELECTORS", liveServiceQualification: false,
+  });
 });

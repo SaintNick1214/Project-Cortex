@@ -1,8 +1,17 @@
 import { pathToFileURL } from "node:url";
 
+// Only fixed codes and role labels may reach the CLI. Do not echo a selector.
+class TargetCheckError extends Error {
+  constructor(code, role, reason) {
+    super(code);
+    this.role = role;
+    this.reason = reason;
+  }
+}
+
 /** Fail before either deployment or purge. Never include credential values in errors. */
 export function verifyDisposableCiTargets(env) {
-  const deny = code => { throw new Error(code); };
+  const deny = (code, role, reason) => { throw new TargetCheckError(code, role, reason); };
   let approved;
   try { approved = JSON.parse(env.CORTEX_CI_DISPOSABLE_DEPLOYMENTS ?? ""); }
   catch { deny("CI_DISPOSABLE_TARGET_ALLOWLIST_REQUIRED"); }
@@ -11,12 +20,16 @@ export function verifyDisposableCiTargets(env) {
     || new Set(approved).size !== approved.length) deny("CI_DISPOSABLE_TARGET_ALLOWLIST_INVALID");
   const targets = [];
   for (const suffix of ["", "_CLI"]) {
+    const role = suffix ? "CLI" : "SDK";
     const key = env[`CONVEX_DEPLOY_KEY${suffix}`];
     const match = typeof key === "string" && /^dev:([a-z][a-z0-9-]{2,80})\|([^\s|]+)$/.exec(key);
-    if (!match) deny("CI_REQUIRES_DEVELOPMENT_DEPLOYMENT_KEY");
+    if (!match) {
+      const missing = key === undefined || key === null || key === "";
+      deny("CI_REQUIRES_DEVELOPMENT_DEPLOYMENT_KEY", role, missing ? "MISSING" : "FORMAT");
+    }
     const name = match[1];
-    if (!approved.includes(name)) deny("CI_TARGET_NOT_APPROVED_DISPOSABLE");
-    if (env[`CONVEX_URL${suffix}`] !== `https://${name}.convex.cloud`) deny("CI_DEPLOYMENT_URL_MISMATCH");
+    if (!approved.includes(name)) deny("CI_TARGET_NOT_APPROVED_DISPOSABLE", role);
+    if (env[`CONVEX_URL${suffix}`] !== `https://${name}.convex.cloud`) deny("CI_DEPLOYMENT_URL_MISMATCH", role);
     targets.push({ kind: suffix ? "cli" : "sdk", deploymentName: name, deploymentType: "dev" });
   }
   if (targets[0].deploymentName === targets[1].deploymentName) deny("CI_REQUIRES_ISOLATED_SDK_AND_CLI_TARGETS");
@@ -25,10 +38,12 @@ export function verifyDisposableCiTargets(env) {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
-    const targets = verifyDisposableCiTargets(process.env);
-    console.log(JSON.stringify({ version: 1, status: "APPROVED_DEVELOPMENT_SELECTORS", targets, liveServiceQualification: false }));
+    verifyDisposableCiTargets(process.env);
+    console.log(JSON.stringify({ version: 1, status: "APPROVED_DEVELOPMENT_SELECTORS", liveServiceQualification: false }));
   } catch (error) {
-    console.error(error instanceof Error ? error.message : "CI_TARGET_VERIFICATION_FAILED");
+    console.error(error instanceof TargetCheckError
+      ? [error.message, error.role, error.reason].filter(Boolean).join(" ")
+      : "CI_TARGET_VERIFICATION_FAILED");
     process.exitCode = 1;
   }
 }
