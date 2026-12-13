@@ -20,6 +20,16 @@ const sdk = fileURLToPath(new URL("../../../../", import.meta.url));
 const executable = fileURLToPath(
   new URL("../../dist/index.js", import.meta.url),
 );
+// The installed backend imports provider types directly. An unpinned peer
+// can resolve a different LanguageModelV4 than the selected AI SDK.
+function expectAlignedProvider(dependencies: Record<string, string>) {
+  const ai = JSON.parse(
+    fs.readFileSync(path.join(sdk, "node_modules/ai/package.json"), "utf8"),
+  );
+  expect(dependencies.ai).toBe(ai.version);
+  expect(ai.dependencies["@ai-sdk/provider"]).toMatch(/^\d+\.\d+\.\d+$/);
+  expect(dependencies["@ai-sdk/provider"]).toBe(ai.dependencies["@ai-sdk/provider"]);
+}
 const options = [
   "--yes",
   "--local",
@@ -108,6 +118,7 @@ describe("real installer registry and binary", () => {
     expect(manifest.scripts.build).toBe("tsc");
     expect(manifest.version).toBe("1.7.0");
     expect(manifest.dependencies.convex).toBe(output.convexVersion);
+    expectAlignedProvider(manifest.dependencies);
     expect(fs.existsSync(path.join(directory, ".env.local"))).toBe(false);
     expect(fs.existsSync(path.join(directory, "convex/_generated"))).toBe(
       false,
@@ -144,10 +155,11 @@ describe("real installer registry and binary", () => {
     const result = run(["install", directory, ...options, "--format", "json"]);
     expect(result.status).toBe(0);
     expect(JSON.parse(result.stdout).functions).toBe("backend/nested");
-    expect(
-      JSON.parse(fs.readFileSync(path.join(directory, "package.json"), "utf8"))
-        .dependencies.convex,
-    ).toBe("1.51.2");
+    const manifest = JSON.parse(
+      fs.readFileSync(path.join(directory, "package.json"), "utf8"),
+    );
+    expect(manifest.dependencies.convex).toBe("1.51.2");
+    expectAlignedProvider(manifest.dependencies);
     const installed = tree(directory);
     for (const name of [
       ".env.local",
@@ -157,10 +169,7 @@ describe("real installer registry and binary", () => {
       "backend/nested/custom.ts",
     ])
       expect(installed[name]).toBe(before[name]);
-    expect(
-      JSON.parse(fs.readFileSync(path.join(directory, "package.json"), "utf8"))
-        .scripts.build,
-    ).toBe("custom build");
+    expect(manifest.scripts.build).toBe("custom build");
     const repeated = run([
       "install",
       directory,

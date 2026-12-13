@@ -43,6 +43,10 @@ describe("current canonical catalog prospective integration",()=>{
     expect(prepared.template.version).toBe("1.7.0");
     const app = JSON.parse(Buffer.from(prepared.baseline.files["package.json"].content, "base64").toString());
     expect(app.dependencies.convex).toBe("1.51.2");
+    // Catalog installs resolve without the source project's lockfile.
+    expect(app.dependencies).toMatchObject({ ai: "7.0.127", "@ai-sdk/provider": "4.0.21" });
+    if (id !== "basic") expect(app.dependencies["@ai-sdk/react"]).toBe("4.0.130");
+    if (id === "vercel-ai-quickstart") expect(app.dependencies["@ai-sdk/openai"]).toBe("4.0.83");
     const integration=await prepareTemplateIntegration(prepared,{dryRun:true,graph:"none"});
     expect(integration?.summary).toMatchObject({sdkVersion:"0.51.0",convexVersion:"1.51.2",packageManager:id==="chat-sdk"?"pnpm":"npm"});
     expect(integration?.summary?.conflicts).toEqual([]);

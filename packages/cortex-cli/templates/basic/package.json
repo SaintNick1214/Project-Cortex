@@ -19,6 +19,7 @@
     "lint": "tsc --noEmit && tsc -p tsconfig.test.json && node --check dev-runner.mjs"
   },
   "dependencies": {
+    "@ai-sdk/provider": "4.0.21",
     "@cortexmemory/sdk": "file:../../../..",
     "@hono/node-server": "^2.1.11",
     "convex": "1.51.2",

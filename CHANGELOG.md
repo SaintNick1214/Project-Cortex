@@ -15,6 +15,8 @@ The TypeScript SDK, CLI and Vercel AI provider target 0.51.0.
   [integration guide](docs/external-evidence-integration.md) for permissions,
   capability discovery and retention. Legacy user export excludes the archive,
   change feed, dependency records, erasure fences and typed assertions.
+- The backend installation plan and all three templates pin
+  `@ai-sdk/provider@4.0.21` to match the language model types in `ai@7.0.127`.
 - CLI 0.51 uses `@cortexmemory/templates@3.0.0` with Basic, Chat SDK and Vercel
   AI quickstart 1.7.0. The 2.x catalog remains available to CLI 0.50.
   Convex remains pinned to 1.51.2 in the CLI.
