@@ -4617,6 +4617,8 @@ export function githubReader({ token, api = 'https://api.github.com', now = Date
 // Accept the actual single-file upload-artifact ZIP envelope; reject links,
 // encryption, ZIP64, extra members, unsafe names, truncation and expansion bombs.
 export function nativeZip(bytes) {
+  // Keep ZIP expansion independent of proofLimits.native, which scales SARIF validation work.
+  const nativeMemberLimit = 3_200_000;
   demand(Buffer.isBuffer(bytes) && bytes.length >= 22 && bytes.length <= proofLimits.zip, 'native ZIP size');
   const end = bytes.length - 22;
   demand(bytes.readUInt32LE(end) === 0x06054b50 && bytes.readUInt16LE(end + 20) === 0 && bytes.readUInt16LE(end + 4) === 0 && bytes.readUInt16LE(end + 6) === 0 && bytes.readUInt16LE(end + 8) === 1 && bytes.readUInt16LE(end + 10) === 1, 'single-member ZIP envelope required');
@@ -4624,13 +4626,13 @@ export function nativeZip(bytes) {
   demand(central + centralSize === end && central >= 30 && centralSize >= 46 && bytes.readUInt32LE(central) === 0x02014b50, 'ZIP central directory');
   const flags = bytes.readUInt16LE(central + 8), method = bytes.readUInt16LE(central + 10), compressed = bytes.readUInt32LE(central + 20), expanded = bytes.readUInt32LE(central + 24), nameLength = bytes.readUInt16LE(central + 28), extra = bytes.readUInt16LE(central + 30), comment = bytes.readUInt16LE(central + 32), offset = bytes.readUInt32LE(central + 42), mode = bytes.readUInt32LE(central + 38) >>> 16;
   demand(46 + nameLength + extra + comment === centralSize && nameLength === 16 && bytes.subarray(central + 46, central + 46 + nameLength).toString() === 'javascript.sarif', 'unexpected ZIP member');
-  demand((flags & ~0x808) === 0 && [0, 8].includes(method) && expanded > 0 && expanded <= proofLimits.native && compressed > 0 && compressed < central && (mode & 0xf000) !== 0xa000 && offset === 0, 'unsafe ZIP member or expansion');
+  demand((flags & ~0x808) === 0 && [0, 8].includes(method) && expanded > 0 && expanded <= nativeMemberLimit && compressed > 0 && compressed < central && (mode & 0xf000) !== 0xa000 && offset === 0, 'unsafe ZIP member or expansion');
   demand(bytes.readUInt32LE(0) === 0x04034b50 && bytes.readUInt16LE(6) === flags && bytes.readUInt16LE(8) === method && bytes.readUInt16LE(26) === nameLength && bytes.subarray(30, 30 + nameLength).toString() === 'javascript.sarif', 'ZIP local header mismatch');
   const start = 30 + nameLength + bytes.readUInt16LE(28), dataEnd = start + compressed, trailer = flags & 8 ? 16 : 0;
   demand(dataEnd + trailer === central, 'ZIP member boundaries');
   if (trailer) demand(bytes.readUInt32LE(dataEnd) === 0x08074b50 && bytes.readUInt32LE(dataEnd + 8) === compressed && bytes.readUInt32LE(dataEnd + 12) === expanded && bytes.readUInt32LE(dataEnd + 4) === bytes.readUInt32LE(central + 16), 'ZIP descriptor mismatch');
   else demand(bytes.readUInt32LE(18) === compressed && bytes.readUInt32LE(22) === expanded && bytes.readUInt32LE(14) === bytes.readUInt32LE(central + 16), 'ZIP size mismatch');
-  const member = method === 0 ? bytes.subarray(start, dataEnd) : inflateRawSync(bytes.subarray(start, dataEnd), { maxOutputLength: proofLimits.native });
+  const member = method === 0 ? bytes.subarray(start, dataEnd) : inflateRawSync(bytes.subarray(start, dataEnd), { maxOutputLength: nativeMemberLimit });
   demand(member.length === expanded, 'truncated ZIP expansion');
   // CRC32 is checked in addition to the authoritative SHA256 ZIP digest.
   let crc = 0xffffffff;

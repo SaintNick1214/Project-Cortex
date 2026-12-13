@@ -442,8 +442,8 @@ function nativeRole(sourceSha, number) {
   Object.defineProperty(role, 'serverBytes', { get() { return Buffer.from(canonical(this.server)); } });
   return sealRole(role);
 }
-function sealRole(role) {
-  role.zip = makeZip(role.report); role.artifact.digest = `sha256:${digest(role.zip)}`; role.artifact.size_in_bytes = role.zip.length;
+function sealRole(role, member = role.report) {
+  role.zip = makeZip(member); role.artifact.digest = `sha256:${digest(role.zip)}`; role.artifact.size_in_bytes = role.zip.length;
   role.analysis.results_count = role.report.runs[0].results.length;
   const stamp = (at, text) => `2026-11-02T${at}Z ${text}`;
   role.log = [
@@ -534,8 +534,40 @@ test('native archive validates digest-independent envelope, member, CRC and boun
     const bad = Buffer.from(role.zip); mutate(bad); assert.throws(() => nativeZip(bad), /Source proof/);
   }
   assert.throws(() => nativeZip(role.zip.subarray(0, -1)), /Source proof/);
-  const oversized = { ...role.report, padding: 'x'.repeat(proofLimits.native) };
-  assert.throws(() => nativeZip(makeZip(oversized)), /expansion/);
+  assert.throws(() => nativeZip(Buffer.alloc(1_000_001)), /native ZIP size/);
+});
+
+test('a native SARIF member at the byte limit retains exact evidence and finding checks', () => {
+  const { current, baseline, comparison } = proofFixture();
+  const before = compareNativeProof(current, baseline, comparison);
+  // Legal trailing JSON whitespace changes the bytes without changing the scan.
+  const atLimit = report => {
+    const raw = canonical(report);
+    return raw + ' '.repeat(3_200_000 - Buffer.byteLength(raw));
+  };
+  const bytes = atLimit(current.report);
+  sealRole(current, bytes);
+  const after = compareNativeProof(current, baseline, comparison);
+  assert.equal(after.memberSha256, digest(bytes));
+  assert.notEqual(after.memberSha256, before.memberSha256);
+  for (const key of ['sourceSha', 'analysis', 'nativeRun', 'expectedInventorySha256', 'extractedInventorySha256', 'nativeResults', 'serverResults'])
+    assert.equal(after[key], before[key], key);
+  current.zip[50] ^= 1;
+  assert.throws(() => validateNativeRole(current, sha), /ZIP digest/);
+  current.report.runs[0].results[0].message.text = 'modified finding';
+  sealRole(current, atLimit(current.report));
+  assert.throws(() => compareNativeProof(current, baseline, comparison), /complete native finding/);
+});
+
+test('native ZIP rejects excessive declared and actual expansion independently', () => {
+  const limit = 3_200_000;
+  const zip = makeZip('0' + ' '.repeat(limit));
+  assert.throws(() => nativeZip(zip), /unsafe ZIP member or expansion/);
+  // Even two matching, understated length fields must not permit over-inflation.
+  const central = zip.readUInt32LE(zip.length - 6);
+  zip.writeUInt32LE(limit, 22);
+  zip.writeUInt32LE(limit, central + 24);
+  assert.throws(() => nativeZip(zip), { code: 'ERR_BUFFER_TOO_LARGE' });
 });
 
 test('raw exact-tree source proof preserves missing M labels and genuine H vendor provenance', async () => {
