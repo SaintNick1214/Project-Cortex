@@ -39,6 +39,7 @@ export type SourceLineage = SourceReference & (
   | { role: "user"; trust: "user_assertion" }
   | { role: "tool"; trust: "verified_tool_evidence"; operationId: string }
   | { role: "assistant"; trust: "assistant_claim" }
+  | { role: "external"; trust: "unverified_external" }
 );
 
 export interface SourceContent {
@@ -107,6 +108,8 @@ export interface VectorMatch {
   chunk: SourceChunk;
   source: SourceContent;
   score: number;
+  /** Computed on the server from registered dependencies during hydration. */
+  externalDependency?: true;
 }
 
 /**

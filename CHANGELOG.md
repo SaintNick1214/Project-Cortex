@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.51.0
+
+The TypeScript SDK, CLI and Vercel AI provider target 0.51.0.
+
+- Import attributed archive records through `CortexRuntimeClient.sources`. Preserve
+  original text and authorship, query immutable versions, check indexing status
+  and replay changes from a saved cursor with `client.changes.list`.
+- Imported evidence and tracked tool or assistant copies remain unverified.
+  They cannot supply user facts, typed assertions or original conversation
+  windows. A tombstone retains history. Policy erasure fences registered copies
+  and invalidates affected cursors.
+- Install the matching backend before using these APIs. See the
+  [integration guide](docs/external-evidence-integration.md) for permissions,
+  capability discovery and retention. Legacy user export excludes the archive,
+  change feed, dependency records, erasure fences and typed assertions.
+- CLI 0.51 uses `@cortexmemory/templates@3.0.0` with Basic, Chat SDK and Vercel
+  AI quickstart 1.7.0. The 2.x catalog remains available to CLI 0.50.
+  Convex remains pinned to 1.51.2 in the CLI.
+
 ## 0.50.0
 
 The TypeScript SDK, CLI and Vercel AI provider ship together at 0.50.0.

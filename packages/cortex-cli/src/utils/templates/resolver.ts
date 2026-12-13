@@ -26,8 +26,8 @@ export interface TemplateRuntimeVersions {
   convex: string;
 }
 export const templateRuntimeVersions: Readonly<TemplateRuntimeVersions> = Object.freeze({
-  sdk: "0.50.0",
-  provider: "0.50.0",
+  sdk: "0.51.0",
+  provider: "0.51.0",
   convex: "1.51.2",
 });
 export interface ResolvedCatalog {

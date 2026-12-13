@@ -1,4 +1,5 @@
 import type { SourceContent } from "../../src/domain/contracts";
+import { isFactExtractionEligible } from "../../src/domain/sources";
 import { semanticHash } from "../../src/domain/profile";
 import { canonicalModelJson } from "../../src/domain/model-policy";
 import type { AssertionDraft, AssertionField, AssertionSpan, AssertionSubject, AssertionValue } from "../runtimeFactAssertionSchema";
@@ -94,7 +95,7 @@ export async function issueAssertionSpan(source: SourceContent, start: number, e
 }
 
 export async function spanMatchesSource(span: AssertionSpan, source: SourceContent): Promise<boolean> {
-  if (!validSpan(span) || source.lineage.role === "assistant" || source.tombstonedAt !== undefined
+  if (!validSpan(span) || !isFactExtractionEligible(source.lineage) || source.tombstonedAt !== undefined
     || source.lineage.sourceId !== span.sourceId || source.lineage.sourceEventId !== span.sourceEventId
     || source.lineage.sourceRevision !== span.sourceRevision || source.contentHash !== span.contentHash) return false;
   const points = Array.from(source.content);

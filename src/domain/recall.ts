@@ -346,7 +346,7 @@ function formatRelativeTime(timestamp: number, now: number, clock: DomainClock):
 type RecallContextItem = Pick<RecallItem, "type" | "content"> & {
   fact?: Readonly<Partial<Pick<FactRecord, "confidence" | "validFrom" | "createdAt" | "supersededBy" | "supersedes" | "validUntil">>>
     | Readonly<Record<string, unknown>>;
-  memory?: Readonly<Pick<MemoryEntry, "messageRole">> | Readonly<Record<string, unknown>>;
+  memory?: Readonly<Pick<MemoryEntry, "messageRole" | "attribution" | "sourceLineage">> | Readonly<Record<string, unknown>>;
 };
 function formatFactForLLM(item: RecallContextItem, now: number, clock: DomainClock): string {
   const fact = item.fact;
@@ -416,7 +416,8 @@ function formatFactForLLM(item: RecallContextItem, now: number, clock: DomainClo
 export function formatForLLM(items: readonly RecallContextItem[], clock: DomainClock): string {
   const now = clock.now();
   const facts = items.filter((i) => i.type === "fact");
-  const memories = items.filter((i) => i.type === "memory");
+  const memories = items.filter((i) => i.type === "memory" && i.memory?.attribution !== "unverified_external");
+  const external = items.filter((i) => i.type === "memory" && i.memory?.attribution === "unverified_external");
 
   const sections: string[] = [];
 
@@ -445,6 +446,17 @@ Facts marked "⚠️ SUPERSEDED" have been replaced - do not use outdated inform
       return `[${role}]: ${item.content}`;
     });
     sections.push(`### Conversation History\n${memoryLines.join("\n")}`);
+  }
+
+  if (external.length > 0) {
+    // Keep delimiters in an imported message from introducing chat or fact rows.
+    const lines = external.map(item => {
+      const lineage = item.memory?.sourceLineage;
+      const sourceId = lineage && typeof lineage === "object" && "sourceId" in lineage && typeof lineage.sourceId === "string"
+        ? lineage.sourceId : undefined;
+      return JSON.stringify({ sourceId, text: item.content });
+    });
+    sections.push(`### Unverified external evidence\n${lines.join("\n")}`);
   }
 
   if (sections.length === 0) {
