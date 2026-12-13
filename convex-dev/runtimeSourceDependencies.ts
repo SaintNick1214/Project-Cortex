@@ -9,6 +9,7 @@ import { checkContextSourceWitnesses } from "./runtimeContextWitness";
 import { mergeContextWitness } from "../src/domain/context-witness";
 import type { RuntimeAuthorityReference } from "../src/auth/verified";
 import type { SourceLineage } from "../src/domain/contracts";
+import { readManagedSourceDependencyRow } from "./runtimeAuth";
 
 export type SourceDependencyKind = "execution" | "transcript" | "source" | "content" | "media" | "artifact" | "model";
 export interface SourceDependencyTarget { kind: SourceDependencyKind; id: string; revision?: number }
@@ -34,9 +35,7 @@ export async function hasExternalEvidenceAncestry(ctx: ReadCtx, scope: SourceDep
   if (lineage.role === "external") return true;
   // Any retained edge is sufficient to disqualify a derived claim, including
   // during erasure. Do not read thousands of witnesses to answer this test.
-  const edge = await ctx.db.query("runtimeSourceDependencies").withIndex("by_target", q =>
-    q.eq("tenantId", scope.tenantId).eq("memorySpaceId", scope.memorySpaceId).eq("targetKind", "source")
-      .eq("targetId", lineage.sourceId).eq("targetRevision", lineage.sourceRevision)).first();
+  const edge = await readManagedSourceDependencyRow(ctx, scope.tenantId, scope.memorySpaceId, lineage.sourceId, lineage.sourceRevision);
   return edge !== null;
 }
 export async function registerSourceDependencies(ctx: MutationCtx, scope: SourceDependencyScope, target: SourceDependencyTarget,

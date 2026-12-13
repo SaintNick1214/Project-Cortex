@@ -91,6 +91,7 @@ export async function hashV8CanonicalBytes(ctx: Pick<QueryCtx, "db"> | undefined
 interface ManagedSourceReader {
   sources(tenantId: string, memorySpaceId: string, sourceId: string): Promise<Doc<"runtimeMemorySources">[]>;
   sourceUnique?(tenantId: string, memorySpaceId: string, sourceId: string): Promise<Doc<"runtimeMemorySources"> | null>;
+  dependency?(args: readonly string[], invoke: () => Promise<Doc<"runtimeSourceDependencies"> | null>): Promise<Doc<"runtimeSourceDependencies"> | null>;
   conversations(tenantId: string, memorySpaceId: string, conversationId: string, invoke?: () => Promise<Doc<"runtimeConversations">[]>): Promise<Doc<"runtimeConversations">[]>;
   bridges(tenantId: string, memorySpaceId: string, nativeMessageId: string): Promise<Doc<"runtimeTranscriptMessages">[]>;
   runs(tenantId: string, memorySpaceId: string, runId: string): Promise<Doc<"runtimeRuns">[]>;
@@ -112,6 +113,16 @@ export async function readManagedSourceUniqueRow(ctx: Pick<QueryCtx, "db">, tena
   const reader = (ctx as ManagedSourceContext)[managedSourceReadScope];
   return reader?.sourceUnique ? await reader.sourceUnique(tenantId, memorySpaceId, sourceId)
     : await ctx.db.query("runtimeMemorySources").withIndex("by_scope_source", q => q.eq("tenantId", tenantId).eq("memorySpaceId", memorySpaceId).eq("lineage.sourceId", sourceId)).unique();
+}
+/** Vector, fact and window reads in one native recall query can touch the
+ * same source revision. Retain its raw first edge, never a trust decision. */
+export async function readManagedSourceDependencyRow(ctx: Pick<QueryCtx, "db">, tenantId: string, memorySpaceId: string, sourceId: string, revision: number) {
+  const first = () => ctx.db.query("runtimeSourceDependencies").withIndex("by_target", q =>
+    q.eq("tenantId", tenantId).eq("memorySpaceId", memorySpaceId).eq("targetKind", "source")
+      .eq("targetId", sourceId).eq("targetRevision", revision)).first();
+  const reader = (ctx as ManagedSourceContext)[managedSourceReadScope];
+  return reader?.dependency && Number.isSafeInteger(revision) && revision > 0
+    ? await reader.dependency([tenantId, memorySpaceId, sourceId, String(revision)], first) : await first();
 }
 export async function readManagedConversationRows(ctx: Pick<QueryCtx, "db">, tenantId: string, memorySpaceId: string, conversationId: string): Promise<Doc<"runtimeConversations">[]> {
   const reader = (ctx as ManagedSourceContext)[managedSourceReadScope];
@@ -345,7 +356,7 @@ function createRawReadScope<Ctx extends Pick<QueryCtx, "db">>(ctx: Ctx, options:
   const metadata = new Map<string, unknown>();
   const executableMetadata = new Map<string, unknown>();
   let executableMetadataBytes = 0;
-  type GraphFamily = "source" | "conversation" | "bridge" | "run" | "agentExecution" | "agentTool" | "sha256";
+  type GraphFamily = "source" | "dependency" | "conversation" | "bridge" | "run" | "agentExecution" | "agentTool" | "sha256";
   const graph = new Map<string, { family: GraphFamily; value: unknown; bytes: number }>();
   let graphBytes = 0, graphEpoch = 0;
   const freshGraph = (family?: GraphFamily) => {
@@ -412,7 +423,10 @@ function createRawReadScope<Ctx extends Pick<QueryCtx, "db">>(ctx: Ctx, options:
     const key = authorityReadKey(operation, args), started = graphEpoch;
     if (!writers && graph.has(key)) return cloneAuthorityValue(graph.get(key)!.value) as T;
     const value = cloneAuthorityValue(await invoke());
-    if (!writers && graphEpoch === started && !graph.has(key) && graph.size < MANAGED_SOURCE_READ_SCOPE_MAX_ENTRIES) {
+    // Reserve most entries for bridges and conversations. Neighbor-only
+    // dependency rows would crowd out those repeated reads on large slates.
+    const entryLimit = family === "dependency" ? MANAGED_SOURCE_READ_SCOPE_MAX_ENTRIES / 4 : MANAGED_SOURCE_READ_SCOPE_MAX_ENTRIES;
+    if (!writers && graphEpoch === started && !graph.has(key) && graph.size < entryLimit) {
       const bytes = nativeTranscriptBytes(value) + new TextEncoder().encode(key).length;
       if (graphBytes + bytes <= MANAGED_SOURCE_READ_SCOPE_MAX_BYTES) { graph.set(key, { family, value, bytes }); graphBytes += bytes; }
     }
@@ -509,6 +523,7 @@ function createRawReadScope<Ctx extends Pick<QueryCtx, "db">>(ctx: Ctx, options:
   if (options?.managedSources) {
     Object.defineProperty(scoped, managedSourceValidationScope, { value: freshSourceReader });
     Object.defineProperty(scoped, managedSourceReadScope, { value: {
+    ...(!v8 ? { dependency: (args, invoke) => readGraph("dependency", args, invoke) } : {}),
     sources: (tenantId: string, memorySpaceId: string, sourceId: string) => readGraph("source", [tenantId, memorySpaceId, sourceId], async () =>
       await ctx.db.query("runtimeMemorySources").withIndex("by_scope_source", q => q.eq("tenantId", tenantId).eq("memorySpaceId", memorySpaceId).eq("lineage.sourceId", sourceId)).take(2)),
     ...(v8 ? { sourceUnique: (tenantId: string, memorySpaceId: string, sourceId: string) => readGraph("source", [tenantId, memorySpaceId, sourceId], async () =>

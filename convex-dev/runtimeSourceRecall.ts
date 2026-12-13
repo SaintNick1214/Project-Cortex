@@ -7,7 +7,7 @@ import type { RecallItem } from "../src/types";
 import { mergeSourceRecallWindows, renderSourceRecallTurns, sourceRecallBytes, SOURCE_RECALL_NEIGHBORS } from "../src/domain/source-first-recall";
 import type { SourceRecallWitness, RecallSourceTurn } from "../src/domain/source-first-recall";
 import { benchmarkScope } from "./runtimeBenchmarkAssertions";
-import { readManagedSourceUniqueRow, readManagedTranscriptBridgeRows } from "./runtimeAuth";
+import { readManagedTranscriptBridgeRows } from "./runtimeAuth";
 import { captureRecallSource, isMemoryResourceDenied, memoryError } from "./runtimeMemoryRepository";
 import type { ConvexMemoryRepository, MemoryDeliveryBindings } from "./runtimeMemoryRepository";
 
@@ -39,8 +39,8 @@ export async function readSourcePage(ctx: QueryCtx, repository: ConvexMemoryRepo
       result.push(null);
       continue;
     }
-    const row = await readManagedSourceUniqueRow(ctx, tenantId, memorySpaceId, sourceId);
-    const origin = row?.transcriptOrigin;
+    // getSource already checked the canonical row in this query snapshot.
+    const origin = source.transcriptOrigin;
     const bridgeRows = origin ? await readManagedTranscriptBridgeRows(ctx, tenantId, memorySpaceId, origin.nativeMessageId) : [];
     const bridge = bridgeRows.length === 1 && bridgeRows[0]?.conversationId === origin?.conversationId ? bridgeRows[0] : undefined;
     if (origin && !bridge) { result.push(null); continue; }

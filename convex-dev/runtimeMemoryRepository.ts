@@ -131,7 +131,8 @@ export class ConvexMemoryRepository {
     if (!this.writer || this.capability !== "write") memoryError("FORBIDDEN", "A write-authorized mutation is required");
     return this.writer;
   }
-  async getSource(sourceId: string, permission?: ContextSourcePermission, deadlines?: number[]): Promise<SourceContent | null> {
+  async getSource(sourceId: string, permission?: ContextSourcePermission, deadlines?: number[]):
+    Promise<(SourceContent & Pick<Doc<"runtimeMemorySources">, "transcriptOrigin">) | null> {
     await this.authority();
     const row = await readManagedSourceUniqueRow(this.ctx, this.scope.tenantId, this.scope.memorySpaceId, sourceId);
     if (!row) return null;
@@ -313,9 +314,12 @@ export class ConvexMemoryRepository {
     return row ? stripSystem(row) : null;
   }
   /** Derived rows whose source was deleted/changed are excluded; grant denial still throws. */
-  private async visibleSource(sourceId: string, authority: RuntimeAuthority, permission: "canViewFacts" | "canViewMemories", deadlines?: number[]): Promise<SourceContent | null> {
+  private async visibleSource(sourceId: string, authority: RuntimeAuthority, permission: "canViewFacts" | "canViewMemories",
+    deadlines?: number[], vector?: Pick<Doc<"runtimeMemoryVectors">, "ownerPrincipalId">): Promise<SourceContent | null> {
     const row = await readManagedSourceUniqueRow(this.ctx, this.scope.tenantId, this.scope.memorySpaceId, sourceId);
-    if (!row || row.tombstonedAt !== undefined || (authority.resourceAccess === "own" && row.ownerPrincipalId !== authority.principalId)) return null;
+    // Check the vector owner and current visibility against the same canonical row.
+    if (!row || row.tombstonedAt !== undefined || (vector && vector.ownerPrincipalId !== row.ownerPrincipalId)
+      || (authority.resourceAccess === "own" && row.ownerPrincipalId !== authority.principalId)) return null;
     const reader = createAuthorityReader(this.ctx);
     if (await reader.hasTombstone({ tenantId: this.scope.tenantId, memorySpaceId: this.scope.memorySpaceId, resourceType: "source", resourceId: sourceId })
       || await reader.hasTombstone({ tenantId: this.scope.tenantId, resourceType: "source", resourceId: sourceId })) return null;
@@ -467,15 +471,13 @@ export class ConvexMemoryRepository {
       const row = await this.ctx.db.get("runtimeMemoryVectors", hit.id);
       if (!row || row.tenantId !== this.scope.tenantId || row.memorySpaceId !== this.scope.memorySpaceId
         || row.profileId !== profile.profileId || canonicalMemoryValue(row.profile) !== canonicalMemoryValue(profile) || !Number.isFinite(hit.score)) continue;
-      const sourceRow = await readManagedSourceUniqueRow(this.ctx, this.scope.tenantId, this.scope.memorySpaceId, row.sourceId);
-      if (!sourceRow || sourceRow.tombstonedAt !== undefined || row.ownerPrincipalId !== sourceRow.ownerPrincipalId
-        || (authority.resourceAccess === "own" && sourceRow.ownerPrincipalId !== authority.principalId)) continue;
-      const source = await this.visibleSource(row.sourceId, authority, "canViewMemories", deadlines);
+      const source = await this.visibleSource(row.sourceId, authority, "canViewMemories", deadlines, row);
+      if (!source) continue;
       const chunk = await this.findChunk(row.chunkId);
       const vector = stripVector(row);
       const receipt = await this.ctx.db.query("runtimeMemoryReceipts").withIndex("by_scope_receipt", (q) =>
         q.eq("tenantId", this.scope.tenantId).eq("memorySpaceId", this.scope.memorySpaceId).eq("receiptId", vector.processingReceiptId)).unique();
-      if (!source || !chunk || !receipt || !sameReference(source.lineage, receipt.identity)) continue;
+      if (!chunk || !receipt || !sameReference(source.lineage, receipt.identity)) continue;
       try {
         if (isCurrentAuthorizedVector(vector, source, chunk, this.scope, profile)) {
           const derived = (source.lineage.role === "tool" || source.lineage.role === "assistant")

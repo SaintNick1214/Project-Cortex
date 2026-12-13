@@ -1,4 +1,5 @@
-import { describe, expect, it } from "@jest/globals";
+import { describe, expect, it, jest } from "@jest/globals";
+import type { Id } from "../../../convex-dev/_generated/dataModel";
 import { packSourceRecall, sourceRecallBytes } from "../../../src/domain/source-first-recall";
 import { getFunctionName } from "convex/server";
 import type { MemoryModel, SourceLineage } from "../../../src/domain/contracts";
@@ -7,7 +8,7 @@ import { DEFAULT_EMBEDDING_PROFILE as profile } from "../../../src/domain/profil
 const { installIngestionMockRoot, currentMockRootSelection, ledger } = await import("../runtimeTranscript/fixture");
 const { assembleSourceWindows, readSourcePage } = await import("../../../convex-dev/runtimeSourceRecall");
 const { ConvexMemoryRepository } = await import("../../../convex-dev/runtimeMemoryRepository");
-const { finishPublicRecall, interleaveSourceSeeds } = await import("../../../convex-dev/runtimeMemoryQuery");
+const { finishPublicRecall, interleaveSourceSeeds, readRecallMatchesHandler } = await import("../../../convex-dev/runtimeMemoryQuery");
 const { createActionMemoryRepository, memoryScope } = await import("../../../convex-dev/runtimeMemoryRepository");
 const { publicRecallBudgetRequest, rememberMemory } = await import("../../../convex-dev/runtimeMemoryServices");
 const { memoryFixture, registeredHandler } = await import("./fixture");
@@ -178,6 +179,65 @@ describe("managed source-first recall", () => {
     expect(windows.flatMap(w => w.turns)).toHaveLength(300);
     expect(windows.every(w => w.turns.length <= 14)).toBe(true);
   });
+
+  it.each(["mixed", "tools"])("keeps %s source windows within the unpaged query's index range budget", async kind => {
+    installIngestionMockRoot();
+    const f = memoryFixture();
+    await registeredHandler(ledger.installDeploymentPolicy)(f.ctx, currentMockRootSelection());
+    const repository = createActionMemoryRepository(f.actionCtx, f.reference, "write");
+    const { tenantId, memorySpaceId, principalId } = memoryScope(f.reference);
+    const owner = { tenantId, memorySpaceId, ownerPrincipalId: principalId };
+    const clock = { now: () => 1000 };
+    // One vector anchor per conversation. Four turns per conversation fill the
+    // 240-neighbor budget. Tool sources also need a current operation check.
+    for (let n = 0; n < 100; n++) {
+      const conversationId = "visit-" + n;
+      f.db.seed("runtimeConversations", { ...owner, conversationId, epoch: 1, participants: [principalId] });
+      for (let k = 0; k < 4; k++) {
+        const id = conversationId + "-" + k, text = "Planned visit " + n + " step " + k;
+        const ref = { sourceId: id, sourceEventId: id, sourceRevision: 1 };
+        const role = kind === "tools" ? 2 : (n + k) % 3;
+        const lineage: SourceLineage = role === 0 ? { ...ref, role: "user", trust: "user_assertion" }
+          : role === 1 ? { ...ref, role: "assistant", trust: "assistant_claim" }
+            : { ...ref, role: "tool", trust: "verified_tool_evidence", operationId: id };
+        if (k === 1) await rememberMemory({ repository, clock, model: { ...model, extract: async () => ({
+          facts: n < (kind === "tools" ? 22 : 90) ? [{ fact: "Planned visit " + n, factType: "event", subject: "Planner " + n, predicate: "planned",
+            object: "visit " + n, confidence: 0.91, tags: [], entities: [], relations: [] }] : [],
+        }) } }, { text, lineage });
+        const source = f.db.table("runtimeMemorySources").find(row => (row.lineage as SourceLineage).sourceId === id)
+          ?? f.db.seed("runtimeMemorySources", { ...owner, lineage, content: text, contentHash: "hash-" + id, createdAt: 1000 });
+        source.transcriptOrigin = { conversationId, conversationEpoch: 1, nativeMessageId: "native-" + id };
+        f.db.seed("runtimeTranscriptMessages", { ...owner, conversationId, nativeMessageId: "native-" + id,
+          order: k + 1, stepOrder: 0, sourceId: id, sourceEventId: id, revision: 1, role: lineage.role, approved: true,
+          sourceContentHash: source.contentHash });
+      }
+    }
+    const input = { text: "Which visits were planned?", requestId: "visit-recall", limit: 100, sourceFirst: true as const,
+      memory: { effort: "max" as const, maxEntries: 100 } };
+    const budget = await registeredHandler<unknown, { runBudgetId: string }>(ledger.ensureBudget)(f.ctx, {
+      reference: f.reference, operationKey: "embedding.query", requestId: input.requestId,
+      requestCanonical: canonicalModelJson(publicRecallBudgetRequest(input.text, input.limit, input.memory, true)),
+    });
+    const hits = f.db.table("runtimeMemoryVectors").map(row => ({ id: row._id as Id<"runtimeMemoryVectors">, score: 0.9 }));
+    expect(hits).toHaveLength(100);
+    expect(f.db.table("facts")).toHaveLength(kind === "tools" ? 22 : 60);
+    for (const archived of [false, true]) {
+      if (archived) f.db.seed("runtimeSourceDependencies", { tenantId, memorySpaceId, identity: "edge", targetKind: "source",
+        targetId: "visit-0-2", targetRevision: 1, upstreamSourceId: "archive", upstreamRevision: 1, createdAt: 1,
+        witness: { sourceId: "archive", sourceEventId: "archive", sourceRevision: 1, contentHash: "archive-hash" } });
+      const queries = jest.spyOn(f.db, "query"), gets = jest.spyOn(f.db, "get");
+      try {
+        const read = await readRecallMatchesHandler(f.ctx, { reference: f.reference, runBudgetId: budget.runBudgetId, profile, input, hits });
+        if (!("sourceFirst" in read) || !read.sourceFirst) throw new Error("Missing source windows");
+        const turns = read.sourceFirst.candidates.flatMap(item => item.sourceWindow.turns.map(turn => turn.id));
+        expect(read.sourceFirst.candidates).toHaveLength(100);
+        expect(turns).toHaveLength(archived ? 339 : 340);
+        expect(turns.includes("visit-0-2")).toBe(!archived);
+        // Convex counts both db.get and db.query toward one transaction's limit.
+        expect(queries.mock.calls.length + gets.mock.calls.length).toBeLessThanOrEqual(4096);
+      } finally { queries.mockRestore(); gets.mockRestore(); }
+    }
+  }, 30000);
 
   it("rejects oversized and repeated source page requests before looking up sources", async () => {
     const f = await fixture();
