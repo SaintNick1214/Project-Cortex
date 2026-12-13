@@ -11,6 +11,9 @@ The TypeScript SDK, CLI and Vercel AI provider target 0.51.0.
   They cannot supply user facts, typed assertions or original conversation
   windows. A tombstone retains history. Policy erasure fences registered copies
   and invalidates affected cursors.
+- Wide recall requests now load vector hits, fact matches and neighboring
+  conversation turns in bounded queries. Results are ranked together before
+  the final reader cutoff. The updated backend enables paging automatically.
 - Install the matching backend before using these APIs. See the
   [integration guide](docs/external-evidence-integration.md) for permissions,
   capability discovery and retention. Legacy user export excludes the archive,

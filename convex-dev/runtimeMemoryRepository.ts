@@ -98,10 +98,9 @@ export function vectorOwnerScopeKey(tenantId: string, memorySpaceId: string, pro
   return JSON.stringify([tenantId, memorySpaceId, profileId, principalId]);
 }
 
-/** Query/mutation adapter. Only a real mutation ctx can write. */
-/** Read-only work within a single native snapshot. Settle each page before
- * propagating the first error in original search order. Never cache a verdict. */
-export async function readFactPages<T, R>(items: readonly T[], read: (item: T) => Promise<R>): Promise<R[]> {
+/** Bound both concurrent native queries and work inside a query. Settle a
+ * batch before propagating the first error in original order. */
+export async function readInBatches<T, R>(items: readonly T[], read: (item: T) => Promise<R>): Promise<R[]> {
   const values: R[] = [];
   for (let start = 0; start < items.length; start += 8) {
     const results = await Promise.allSettled(items.slice(start, start + 8).map(async item => read(item)));
@@ -113,6 +112,7 @@ export async function readFactPages<T, R>(items: readonly T[], read: (item: T) =
   return values;
 }
 
+/** Query/mutation adapter. Only a real mutation ctx can write. */
 export class ConvexMemoryRepository {
   readonly scope: TrustedMemoryScope;
   constructor(private readonly ctx: Pick<QueryCtx, "db"> & Partial<Pick<QueryCtx, "runQuery">> & Partial<Pick<MutationCtx, "scheduler">>, private readonly reference: RuntimeAuthorityReference,
@@ -387,16 +387,25 @@ export class ConvexMemoryRepository {
       const sourceType = record.sourceType;
       return { ...record, sourceType, lineage, ownerPrincipalId, extractionPolicyVersion };
   }
-  async searchFactCandidates(text: string, limit: number, paged = false): Promise<{facts:DerivedFact[];candidateWorkBound:boolean}> {
+  private async searchFactRows(text: string, limit: number) {
     boundedLimit(limit); const authority = await this.authority(undefined,"read");
     const rows = await this.ctx.db.query("facts").withSearchIndex("by_content",q => {
       const indexed = q.search("fact",text.slice(0,1024)).eq("tenantId",this.scope.tenantId).eq("memorySpaceId",this.scope.memorySpaceId);
       return authority.resourceAccess === "own" ? indexed.eq("ownerPrincipalId",authority.principalId) : indexed;
     }).take(limit);
-    if (paged) {
-      const results = await readFactPages(rows, row => this.currentFact(row, authority));
-      return { facts: results.filter((fact): fact is DerivedFact => fact !== null), candidateWorkBound: rows.length === limit };
-    }
+    return { rows, authority };
+  }
+  // Select relevance once. Returning only pins keeps raw rows inside the authorized
+  // query and prevents offset drift when a later hydration page reads a new snapshot.
+  async searchFactPins(text: string, limit: number) {
+    const { rows } = await this.searchFactRows(text, limit);
+    const pins = await readInBatches(rows, async row => ({
+      id: row._id, payloadHash: await semanticHash(canonicalMemoryValue(row)),
+    }));
+    return { pins, candidateWorkBound: rows.length === limit };
+  }
+  async searchFactCandidates(text: string, limit: number): Promise<{facts:DerivedFact[];candidateWorkBound:boolean}> {
+    const { rows, authority } = await this.searchFactRows(text, limit);
     const facts: DerivedFact[]=[]; for(const row of rows) {const fact=await this.currentFact(row,authority);if(fact)facts.push(fact);} return {facts,candidateWorkBound:rows.length===limit};
   }
   async searchFacts(text:string,limit:number):Promise<DerivedFact[]>{return (await this.searchFactCandidates(text,limit)).facts;}

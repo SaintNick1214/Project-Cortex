@@ -112,19 +112,12 @@ describe("managed source-first recall", () => {
       }
       return result;
     }) as typeof f.actionCtx.runQuery };
-    const previous = process.env.CORTEX_PUBLIC_RECALL_PAGED;
-    process.env.CORTEX_PUBLIC_RECALL_PAGED = "1";
-    try {
-      const input = { ...f.args.input, sourceFirst: true as const, memory: { effort: "normal" as const } };
-      await expect(finishPublicRecall(ctx, { ...f.args, input }, f.embedded, { now: Date.now }))
-        .rejects.toMatchObject({ data: { code: "FORBIDDEN" } });
-      expect(calls.filter(name => name === "runtimeMemoryQuery:readVectorPage")).toHaveLength(2);
-      expect(calls).toContain("runtimeMemoryQuery:rankReadPhases");
-      expect(calls.filter(name => name === "runtimeMemoryQuery:readRecallSourcePage").length).toBeGreaterThanOrEqual(2);
-    } finally {
-      if (previous === undefined) delete process.env.CORTEX_PUBLIC_RECALL_PAGED;
-      else process.env.CORTEX_PUBLIC_RECALL_PAGED = previous;
-    }
+    const input = { ...f.args.input, sourceFirst: true as const, memory: { effort: "normal" as const } };
+    await expect(finishPublicRecall(ctx, { ...f.args, input }, f.embedded, { now: Date.now }))
+      .rejects.toMatchObject({ data: { code: "FORBIDDEN" } });
+    expect(calls.filter(name => name === "runtimeMemoryQuery:readVectorPage")).toHaveLength(2);
+    expect(calls).toContain("runtimeMemoryQuery:rankReadPhases");
+    expect(calls.filter(name => name === "runtimeMemoryQuery:readRecallSourcePage").length).toBeGreaterThanOrEqual(2);
   });
 
   it("retains direct vector hits below a flat fact score and both channels' rank order", () => {
@@ -180,7 +173,7 @@ describe("managed source-first recall", () => {
     expect(windows.every(w => w.turns.length <= 14)).toBe(true);
   });
 
-  it.each(["mixed", "tools"])("keeps %s source windows within the unpaged query's index range budget", async kind => {
+  async function wideRecallFixture(kind: "mixed" | "tools" | "disjoint") {
     installIngestionMockRoot();
     const f = memoryFixture();
     await registeredHandler(ledger.installDeploymentPolicy)(f.ctx, currentMockRootSelection());
@@ -190,18 +183,18 @@ describe("managed source-first recall", () => {
     const clock = { now: () => 1000 };
     // One vector anchor per conversation. Four turns per conversation fill the
     // 240-neighbor budget. Tool sources also need a current operation check.
-    for (let n = 0; n < 100; n++) {
+    for (let n = 0; n < (kind === "disjoint" ? 200 : 100); n++) {
       const conversationId = "visit-" + n;
       f.db.seed("runtimeConversations", { ...owner, conversationId, epoch: 1, participants: [principalId] });
       for (let k = 0; k < 4; k++) {
         const id = conversationId + "-" + k, text = "Planned visit " + n + " step " + k;
         const ref = { sourceId: id, sourceEventId: id, sourceRevision: 1 };
-        const role = kind === "tools" ? 2 : (n + k) % 3;
+        const role = kind === "mixed" ? (n + k) % 3 : 2;
         const lineage: SourceLineage = role === 0 ? { ...ref, role: "user", trust: "user_assertion" }
           : role === 1 ? { ...ref, role: "assistant", trust: "assistant_claim" }
             : { ...ref, role: "tool", trust: "verified_tool_evidence", operationId: id };
         if (k === 1) await rememberMemory({ repository, clock, model: { ...model, extract: async () => ({
-          facts: n < (kind === "tools" ? 22 : 90) ? [{ fact: "Planned visit " + n, factType: "event", subject: "Planner " + n, predicate: "planned",
+          facts: (kind === "disjoint" ? n >= 100 : n < (kind === "tools" ? 22 : 90)) ? [{ fact: "Planned visit " + n, factType: "event", subject: "Planner " + n, predicate: "planned",
             object: "visit " + n, confidence: 0.91, tags: [], entities: [], relations: [] }] : [],
         }) } }, { text, lineage });
         const source = f.db.table("runtimeMemorySources").find(row => (row.lineage as SourceLineage).sourceId === id)
@@ -212,14 +205,21 @@ describe("managed source-first recall", () => {
           sourceContentHash: source.contentHash });
       }
     }
-    const input = { text: "Which visits were planned?", requestId: "visit-recall", limit: 100, sourceFirst: true as const,
+    // Use an exact token in the disjoint case. The fake search index does not stem words or strip punctuation.
+    const input = { text: kind === "disjoint" ? "Planned visit" : "Which visits were planned?", requestId: "visit-recall", limit: 100, sourceFirst: true as const,
       memory: { effort: "max" as const, maxEntries: 100 } };
     const budget = await registeredHandler<unknown, { runBudgetId: string }>(ledger.ensureBudget)(f.ctx, {
       reference: f.reference, operationKey: "embedding.query", requestId: input.requestId,
       requestCanonical: canonicalModelJson(publicRecallBudgetRequest(input.text, input.limit, input.memory, true)),
     });
-    const hits = f.db.table("runtimeMemoryVectors").map(row => ({ id: row._id as Id<"runtimeMemoryVectors">, score: 0.9 }));
+    const args = { reference: f.reference, runBudgetId: budget.runBudgetId, profile, input };
+    const hits = f.db.table("runtimeMemoryVectors").slice(0, 100).map(row => ({ id: row._id as Id<"runtimeMemoryVectors">, score: 0.9 }));
     expect(hits).toHaveLength(100);
+    return { f, args, hits, tenantId, memorySpaceId };
+  }
+
+  it.each(["mixed", "tools"] as const)("keeps %s source windows within the conservative single-query read budget", async kind => {
+    const { f, args, hits, tenantId, memorySpaceId } = await wideRecallFixture(kind);
     expect(f.db.table("facts")).toHaveLength(kind === "tools" ? 22 : 60);
     for (const archived of [false, true]) {
       if (archived) f.db.seed("runtimeSourceDependencies", { tenantId, memorySpaceId, identity: "edge", targetKind: "source",
@@ -227,16 +227,47 @@ describe("managed source-first recall", () => {
         witness: { sourceId: "archive", sourceEventId: "archive", sourceRevision: 1, contentHash: "archive-hash" } });
       const queries = jest.spyOn(f.db, "query"), gets = jest.spyOn(f.db, "get");
       try {
-        const read = await readRecallMatchesHandler(f.ctx, { reference: f.reference, runBudgetId: budget.runBudgetId, profile, input, hits });
-        if (!("sourceFirst" in read) || !read.sourceFirst) throw new Error("Missing source windows");
+        const read = await readRecallMatchesHandler(f.ctx, { ...args, hits });
+        if (!("sourceFirst" in read)) throw new Error("Missing source windows");
         const turns = read.sourceFirst.candidates.flatMap(item => item.sourceWindow.turns.map(turn => turn.id));
         expect(read.sourceFirst.candidates).toHaveLength(100);
         expect(turns).toHaveLength(archived ? 339 : 340);
         expect(turns.includes("visit-0-2")).toBe(!archived);
-        // Convex counts both db.get and db.query toward one transaction's limit.
+        // Count method calls conservatively. The native transaction may reuse ranges.
         expect(queries.mock.calls.length + gets.mock.calls.length).toBeLessThanOrEqual(4096);
       } finally { queries.mockRestore(); gets.mockRestore(); }
     }
+  }, 30000);
+
+  it("pages disjoint fact and vector matches before ranking and expanding the 240 neighbors", async () => {
+    const { f, args, hits } = await wideRecallFixture("disjoint");
+    const vectors = f.db.table("runtimeMemoryVectors").slice(0, 100);
+    const facts = f.db.table("facts");
+    expect(facts).toHaveLength(100);
+    expect(facts.every(fact => !vectors.some(v => v.sourceId === (fact.lineage as SourceLineage).sourceId))).toBe(true);
+    // The in-memory oracle can read all rows in one query. A native backend
+    // reaches its 4,096-range limit during neighbor expansion on this input.
+    const whole = await readRecallMatchesHandler(f.ctx, { ...args, hits });
+    if (!("sourceFirst" in whole)) throw new Error("Missing source windows");
+    const requests: string[] = [], sizes: number[] = [];
+    const action = { ...f.actionCtx, runQuery: (async (ref, input) => {
+      const name = getFunctionName(ref);
+      requests.push(name);
+      const page = input as { hits?: unknown[]; pins?: unknown[]; ids?: string[] };
+      const rows = page.hits ?? page.pins ?? page.ids;
+      if (rows) sizes.push(rows.length);
+      return f.actionCtx.runQuery(ref, input);
+    }) as typeof f.actionCtx.runQuery };
+    const result = await finishPublicRecall(action, args, { profile, vectors: [embedding] });
+    expect(requests).not.toContain("runtimeMemoryQuery:readMatches");
+    expect(requests.filter(name => name === "runtimeMemoryQuery:readVectorPage")).toHaveLength(13);
+    expect(requests.filter(name => name === "runtimeMemoryQuery:readFactPage")).toHaveLength(13);
+    expect(requests.filter(name => name === "runtimeMemoryQuery:rankReadPhases")).toHaveLength(1);
+    expect(requests.filter(name => name === "runtimeMemoryQuery:readRecallSourcePage")).toHaveLength(43);
+    expect(Math.max(...sizes)).toBeLessThanOrEqual(8);
+    expect(result.items).toEqual(whole.sourceFirst.candidates);
+    expect(result.items).toHaveLength(100);
+    expect(result.items.flatMap(item => "sourceWindow" in item ? item.sourceWindow.turns : [])).toHaveLength(340);
   }, 30000);
 
   it("rejects oversized and repeated source page requests before looking up sources", async () => {

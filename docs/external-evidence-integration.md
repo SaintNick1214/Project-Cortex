@@ -58,6 +58,14 @@ For citations, persist `{sourceId,versionId,externalRevision}` from the receipt.
 
 Literal search is a case-sensitive substring scan over original text. It preserves punctuation, Unicode and newline distinctions. A bounded page may contain no matches while `hasMore:true`; continue the opaque cursor. Only `completeThroughWatermark:true` means the scan reached its fixed boundary. A fresh scan considers later evidence. This path does not require fact extraction or a working vector provider.
 
+## Wide recall requests
+
+Use the usual `client.recall` call. The updated backend pages broad searches internally, including searches with very few vector matches. You do not need a cursor or a deployment flag for recall. Existing callers still receive one ranked result and one context.
+
+The backend fixes the relevance order in a single scoped index search, then reloads and verifies the selected facts in groups of up to eight. It also loads up to eight vector hits or conversation sources per query. All pages contribute to one ranking. Source-first recall expands the ranked anchors with a shared budget of 240 neighboring turns and merges overlapping windows before packing. Imported records and tracked copies remain excluded from those windows.
+
+Each page checks current access. A changed fact, revoked permission or failed final authorization can prevent delivery. A failed read does not establish that a provider call was skipped. Paging preserves the configured effort, context and result limits. The final authorization check still runs in one transaction.
+
 ## Durable application consumption
 
 The v1 feed covers lifecycle and indexing changes of sources admitted through the external-source API. It does not emit existing chat, artifact/asset or fact changes. It is independent of an in-process listener. Event IDs are stable deduplication keys; events contain identifiers and sanitized state, never source bodies, authors or provenance.
