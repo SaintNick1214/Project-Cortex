@@ -383,8 +383,12 @@ jobs:
           sparse-checkout-cone-mode: false
       - uses: ./.github/actions/cortex-setup
       - run: npm ci
+      # These root checks are identical across shards. Keep both on shard 1:
+      # lint's TypeScript project excludes tests; the standalone check includes them.
       - run: npm run lint
+        if: matrix.shard == 1
       - run: npx --no-install tsc --noEmit
+        if: matrix.shard == 1
       - name: Pure SDK unit contracts without live environment loading
         run: |
           npm run build:backend
