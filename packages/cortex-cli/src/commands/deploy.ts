@@ -76,7 +76,7 @@ export function registerDeployCommands(
     program
       .command("update")
       .description(
-        "Plan/apply selected dependency versions (default pinned SDK 0.50.0 + Convex 1.51.2 pair)",
+        "Plan/apply selected dependency versions (default pinned SDK 0.51.0 + Convex 1.51.2 pair)",
       ),
   ).action((options: ManagementOptions & Record<string, unknown>) =>
     updateAction(config, options),

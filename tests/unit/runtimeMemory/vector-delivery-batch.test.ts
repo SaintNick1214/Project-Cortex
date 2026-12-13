@@ -166,7 +166,14 @@ describe("snapshot-local exact profile/budget initialization", () => {
     // Each vector still reloads source authority and every chunk/receipt candidate.
     expect(trace.reads.filter(table => table === "runtimeMemoryChunks")).toHaveLength(count);
     expect(trace.reads.filter(table => table === "runtimeMemoryReceipts")).toHaveLength(count);
-    expect(trace.reads.filter(table => table === "runtimeMemorySources")).toHaveLength(count * 2);
+    // Ownership and visibility must use one canonical lookup for each vector.
+    expect(trace.reads.filter(table => table === "runtimeMemorySources")).toHaveLength(count);
+    for (const vector of f.db.table("runtimeMemoryVectors")) {
+      expect(trace.readKeys.has(canonicalMemoryValue(["runtimeMemorySources", "by_scope_source", [
+        ["eq", "tenantId", f.reference.tenantId], ["eq", "memorySpaceId", f.reference.memorySpaceId],
+        ["eq", "lineage.sourceId", vector.sourceId],
+      ]]))).toBe(true);
+    }
     expect(storedState(f)).toBe(before);
   });
   it("runs current profile and budget work once per exact group, preserving interleaved vector order", async () => {

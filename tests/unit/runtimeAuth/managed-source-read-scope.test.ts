@@ -6,7 +6,7 @@ import type { MutationCtx } from "../../../convex-dev/_generated/server";
 import { fixture } from "../runtimeMetadataAuth/fixture";
 import { managedSourceIsCurrent } from "../../../convex-dev/runtimeDataAuth";
 import { createV8AuthorityReadScope, createAuthorityReadScope, freshManagedSourceReads, withManagedSourceReads,
-  readManagedSourceRows, readManagedConversationRows, readManagedTranscriptBridgeRows, readManagedSourceRunRows,
+  readManagedSourceRows, readManagedSourceDependencyRow, readManagedConversationRows, readManagedTranscriptBridgeRows, readManagedSourceRunRows,
   recheckAuthority, withNativeSnapshotReads, withManagedSourceValidationReads, createMemorySourceReadScope, MANAGED_SOURCE_READ_SCOPE_MAX_ENTRIES, MANAGED_SOURCE_READ_SCOPE_MAX_BYTES } from "../../../convex-dev/runtimeAuth";
 
 beforeEach(() => { jest.spyOn(Date, "now").mockReturnValue(1000); });
@@ -390,6 +390,32 @@ describe("explicit native snapshot validator views", () => {
     console.info(JSON.stringify({ type: "k29-native-snapshot-source-reads", shared, originalGets: originalGets.length, currentGets: gets.length,
       originalQueries: originalQueries.length, currentQueries: physical.length, uniqueGetIdentities: new Set(gets).size,
       uniqueQueryIdentities: new Set(physical.map(r => r.identity)).size, nativeLatency: "NOT_RUN" }));
+  });
+  it("reuses only exact dependency rows in one recall snapshot and invalidates absent edges on writes", async () => {
+    const f = setup(), parent = createMemorySourceReadScope(f.ctx), view = withNativeSnapshotReads(f.ctx, parent);
+    const queries = jest.spyOn(f.db, "query");
+    const reads = () => queries.mock.calls.filter(([table]) => table === "runtimeSourceDependencies").length;
+    const readEdge = (ctx: MutationCtx) => readManagedSourceDependencyRow(ctx, "tenant-a", "space-a", "a", 1);
+    expect(await readEdge(parent)).toBeNull();
+    expect(await readEdge(view)).toBeNull();
+    expect(reads()).toBe(1);
+    const row = { tenantId: "tenant-a", memorySpaceId: "space-a", targetKind: "source" as const, targetId: "a", targetRevision: 1,
+      upstreamSourceId: "archive", upstreamRevision: 1, identity: "edge", createdAt: 1000,
+      witness: { sourceId: "archive", sourceRevision: 1, sourceEventId: "import", contentHash: "original" } };
+    await view.db.insert("runtimeSourceDependencies", row);
+    const edge = await readEdge(parent);
+    expect(edge).toMatchObject(row);
+    edge!.witness.contentHash = "modified";
+    expect(await readEdge(view)).toMatchObject(row);
+    expect(reads()).toBe(2);
+    expect(await readManagedSourceDependencyRow(view, "tenant-b", "space-a", "a", 1)).toBeNull();
+    expect(await readManagedSourceDependencyRow(view, "tenant-a", "space-b", "a", 1)).toBeNull();
+    expect(await readManagedSourceDependencyRow(view, "tenant-a", "space-a", "b", 1)).toBeNull();
+    expect(await readManagedSourceDependencyRow(view, "tenant-a", "space-a", "a", 2)).toBeNull();
+    expect(reads()).toBe(6);
+    for (const ctx of [freshManagedSourceReads(view), createMemorySourceReadScope(f.ctx), f.ctx, f.ctx,
+      createV8AuthorityReadScope(f.ctx, { managedSources: true })]) expect(await readEdge(ctx)).toMatchObject(row);
+    expect(reads()).toBe(11);
   });
   it("wrong-owner, serialized, unscoped and already-scoped contexts retain their original fallback", async () => {
     const f = setup(), parent = createMemorySourceReadScope(f.ctx), other = { ...f.ctx };

@@ -2,11 +2,12 @@ import type { QueryCtx } from "./_generated/server";
 import type { DataModel, Doc } from "./_generated/dataModel";
 import type { IndexRangeBuilder } from "convex/server";
 import type { SourceLineage } from "../src/domain/contracts";
+import { hasExternalEvidenceAncestry } from "./runtimeSourceDependencies";
 import type { RecallItem } from "../src/types";
 import { mergeSourceRecallWindows, renderSourceRecallTurns, sourceRecallBytes, SOURCE_RECALL_NEIGHBORS } from "../src/domain/source-first-recall";
 import type { SourceRecallWitness, RecallSourceTurn } from "../src/domain/source-first-recall";
 import { benchmarkScope } from "./runtimeBenchmarkAssertions";
-import { readManagedSourceUniqueRow, readManagedTranscriptBridgeRows } from "./runtimeAuth";
+import { readManagedTranscriptBridgeRows } from "./runtimeAuth";
 import { captureRecallSource, isMemoryResourceDenied, memoryError } from "./runtimeMemoryRepository";
 import type { ConvexMemoryRepository, MemoryDeliveryBindings } from "./runtimeMemoryRepository";
 
@@ -31,9 +32,15 @@ export async function readSourcePage(ctx: QueryCtx, repository: ConvexMemoryRepo
       await repository.recheckAuthority();
       return null;
     });
-    if (!source) { result.push(null); continue; }
-    const row = await readManagedSourceUniqueRow(ctx, tenantId, memorySpaceId, sourceId);
-    const origin = row?.transcriptOrigin;
+    // Windows represent original turns. Archived items and dependent copies
+    // cannot inherit a conversation role when used as an anchor or neighbor.
+    if (!source || source.lineage.role === "external"
+      || await hasExternalEvidenceAncestry(ctx, source, source.lineage)) {
+      result.push(null);
+      continue;
+    }
+    // getSource already checked the canonical row in this query snapshot.
+    const origin = source.transcriptOrigin;
     const bridgeRows = origin ? await readManagedTranscriptBridgeRows(ctx, tenantId, memorySpaceId, origin.nativeMessageId) : [];
     const bridge = bridgeRows.length === 1 && bridgeRows[0]?.conversationId === origin?.conversationId ? bridgeRows[0] : undefined;
     if (origin && !bridge) { result.push(null); continue; }

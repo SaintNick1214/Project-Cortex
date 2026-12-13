@@ -5,6 +5,7 @@ import type { MutationCtx, QueryCtx } from "./_generated/server";
 import type { Doc } from "./_generated/dataModel";
 import type { RuntimeAuthorityReference } from "../src/auth/verified";
 import { runtimeAuthorityReference } from "./runtimeAuthSchema";
+import { hasExternalEvidenceAncestry } from "./runtimeSourceDependencies";
 import { ConvexMemoryRepository, isMemoryResourceDenied, memoryError } from "./runtimeMemoryRepository";
 import { assertionDraft, assertionPredicate, assertionSubject } from "./runtimeFactAssertionSchema";
 import type { AssertionDraft, AssertionSpan } from "./runtimeFactAssertionSchema";
@@ -34,12 +35,15 @@ function findRevision(ctx: QueryCtx, scope: OwnerScope, assertionId: string, rev
     .eq("assertionId", assertionId).eq("revision", revision)).unique();
 }
 
-function assertionEvidenceReader(repository: ConvexMemoryRepository) {
+function assertionEvidenceReader(ctx: QueryCtx, repository: ConvexMemoryRepository) {
   const sources = new Map<string, Promise<SourceContent | null>>();
   async function readSource(sourceId: string): Promise<SourceContent | null> {
     try {
       const source = await repository.getSource(sourceId, "canViewFacts");
-      return source?.ownerPrincipalId === repository.scope.principalId ? source : null;
+      if (!source || source.ownerPrincipalId !== repository.scope.principalId) return null;
+      // Recheck the persisted dependency chain on reads as well as writes.
+      if (await hasExternalEvidenceAncestry(ctx, source, source.lineage)) return null;
+      return source;
     } catch (error) {
       if (!isMemoryResourceDenied(error)) throw error;
       // A lost support is different from revocation of the whole memory-space grant.
@@ -105,7 +109,7 @@ export async function commitFactAssertion(ctx: MutationCtx, { reference, base, a
   const prior = head ? await findRevision(ctx, scope, assertionId, head.revision) : null;
   if (head && !prior) memoryError("INVALID_STATE", "Assertion head is missing its revision");
   const revision = expected + 1;
-  const evidence = await currentEvidence(assertion, assertionEvidenceReader(repository));
+  const evidence = await currentEvidence(assertion, assertionEvidenceReader(ctx, repository));
   if (evidence.length !== assertion.evidence.length) memoryError("STALE_ASSERTION_EVIDENCE", "An assertion span is unavailable or no longer matches");
   if ((head?.revision ?? 0) !== expected) {
     const replay = head && revision <= head.revision ? await findRevision(ctx, scope, assertionId, revision) : null;
@@ -157,7 +161,7 @@ export const get = internalQuery({
     if (!head || (revision ?? head.revision) > head.revision) return null;
     const row = await findRevision(ctx, scope, assertionId, revision ?? head.revision);
     if (!row || revision === undefined && !currentlyEffective(row.assertion, Date.now())) return null;
-    return await readableVersion(row, assertionEvidenceReader(repository));
+    return await readableVersion(row, assertionEvidenceReader(ctx, repository));
   },
 });
 
@@ -174,7 +178,7 @@ export const candidates = internalQuery({
     const rows = await ctx.db.query("runtimeFactAssertionHeads").withIndex("by_family", q => q.eq("tenantId", scope.tenantId)
       .eq("memorySpaceId", scope.memorySpaceId).eq("ownerPrincipalId", scope.ownerPrincipalId)
       .eq("familyKey", familyKey(subject, predicate))).take(limit + 1);
-    const checkSpan = assertionEvidenceReader(repository);
+    const checkSpan = assertionEvidenceReader(ctx, repository);
     const now = Date.now();
     const items = [];
     for (const head of rows.slice(0, limit)) {

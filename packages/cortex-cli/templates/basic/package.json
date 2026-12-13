@@ -1,6 +1,6 @@
 {
   "name": "{{PROJECT_NAME}}",
-  "version": "1.6.0",
+  "version": "1.7.0",
   "description": "Verified Cortex backend-run CLI and authenticated HTTP example",
   "type": "module",
   "scripts": {
@@ -19,6 +19,7 @@
     "lint": "tsc --noEmit && tsc -p tsconfig.test.json && node --check dev-runner.mjs"
   },
   "dependencies": {
+    "@ai-sdk/provider": "4.0.21",
     "@cortexmemory/sdk": "file:../../../..",
     "@hono/node-server": "^2.1.11",
     "convex": "1.51.2",

@@ -17,7 +17,7 @@ import {runtimeAuthorityReference} from './runtimeAuthSchema';
 import {createAuthorityReadScope,createMemorySourceReadScope,withNativeSnapshotReads} from './runtimeAuth';
 import {canonicalModelJson} from '../src/domain/model-policy';
 import {normalizeSourceText,semanticHash} from '../src/domain/profile';
-import {ConvexMemoryRepository,createActionMemoryRepository,memoryError,memoryScope,readFactPages,captureRecallVectors,captureRecallFact,vectorScopeKey,vectorOwnerScopeKey} from './runtimeMemoryRepository';
+import {ConvexMemoryRepository,createActionMemoryRepository,memoryError,memoryScope,canonicalMemoryValue,readInBatches,captureRecallVectors,captureRecallFact,vectorScopeKey,vectorOwnerScopeKey} from './runtimeMemoryRepository';
 import type {MemoryDeliveryBindings} from './runtimeMemoryRepository';
 import {assertMemoryRequestId,completeRecallDelivery,rankPublicRecallItems,vectorRecallItems} from './runtimeMemoryServices';
 import {sourceRecallWindows,assembleSourceWindows,readSourcePage} from './runtimeSourceRecall';
@@ -238,26 +238,15 @@ async function hydrateRecallVectors(repository:ConvexMemoryRepository,a:RecallRe
   await captureRecallVectors(bindings,matches,a.profile,{runBudgetId:a.runBudgetId});
   return {bindings,seeds:matches.map(match=>({...sourceEvidenceNode(match.source,match.score),item:vectorRecallItems([match])[0]!}))};
 }
-async function hydrateRecallFacts(nativeCtx:QueryCtx,ctx:QueryCtx,sourceCtx:QueryCtx,a:ReadArgs,directFacts?:Pick<FactRead,'facts'|'candidateWorkBound'>,paged=false):Promise<FactRead> {
+async function hydrateRecallFacts(nativeCtx:QueryCtx,ctx:QueryCtx,sourceCtx:QueryCtx,a:ReadArgs,directFacts?:Pick<FactRead,'facts'|'candidateWorkBound'>):Promise<FactRead> {
   const repository=readRepository(ctx,a);
   const candidates=directFacts??(a.input.memory===undefined
     ?{facts:await repository.listFacts({limit:a.input.limit}),candidateWorkBound:false}
-    :await repository.searchFactCandidates(a.input.text,directLimit(a.input),paged));
-  let bindings=emptyBindings();
+    :await repository.searchFactCandidates(a.input.text,directLimit(a.input)));
+  const bindings=emptyBindings();
   const sourceRepository=new ConvexMemoryRepository(sourceCtx,a.reference,'read');
-  if(paged) {
-    // Each check has its own binding set. Merge only after the entire page
-    // succeeds so completion order cannot change evidence or error priority.
-    const checked=await readFactPages(candidates.facts,async fact=>{
-      const single=emptyBindings();
-      await captureRecallFact(single,fact,await sourceRepository.getSource(fact.lineage.sourceId));
-      return single;
-    });
-    bindings=mergeRecallBindings(checked);
-  } else {
-    for(const fact of candidates.facts)await captureRecallFact(bindings,fact,
-      await sourceRepository.getSource(fact.lineage.sourceId,directFacts?'canViewFacts':undefined));
-  }
+  for(const fact of candidates.facts)await captureRecallFact(bindings,fact,
+    await sourceRepository.getSource(fact.lineage.sourceId,directFacts?'canViewFacts':undefined));
   await new ConvexMemoryRepository(nativeCtx,a.reference,'read').recheckAuthority();
   return {...candidates,bindings};
 }
@@ -350,11 +339,44 @@ export async function readRecallVectorPageHandler(nativeCtx:QueryCtx,a:RecallRea
   return await hydrateRecallVectors(readRepository(createMemorySourceReadScope(nativeCtx),a),a);
 }
 export const readVectorPage=internalQuery({args:{...readArgs,hits:v.array(recallHit)},handler:readRecallVectorPageHandler});
-export async function readRecallFactPhaseHandler(nativeCtx:QueryCtx,a:ReadArgs):Promise<FactRead> {
+type FactPlan=Awaited<ReturnType<ConvexMemoryRepository['searchFactPins']>>;
+type FactPageInput=ReadArgs & {pins:FactPlan['pins']};
+export async function readRecallFactPhaseHandler(nativeCtx:QueryCtx,a:ReadArgs):Promise<FactPlan|FactRead> {
   const ctx=createMemorySourceReadScope(nativeCtx);
-  return await hydrateRecallFacts(nativeCtx,ctx,withNativeSnapshotReads(nativeCtx,ctx),a,undefined,true);
+  if(a.input.memory===undefined)return await hydrateRecallFacts(nativeCtx,ctx,withNativeSnapshotReads(nativeCtx,ctx),a);
+  const plan=await readRepository(ctx,a).searchFactPins(a.input.text,directLimit(a.input));
+  await new ConvexMemoryRepository(nativeCtx,a.reference,'read').recheckAuthority();
+  return plan;
 }
 export const readFactPhase=internalQuery({args:readArgs,handler:readRecallFactPhaseHandler});
+
+// The relevance search supplies order only. Each page reloads the exact rows,
+// checks scope, visibility and lineage, and carries fresh bindings into ranking.
+export async function readRecallFactPageHandler(nativeCtx:QueryCtx,a:FactPageInput) {
+  if(!a.input.memory||!a.pins.length||a.pins.length>RECALL_HYDRATION_PAGE_SIZE
+    ||new Set(a.pins.map(pin=>pin.id)).size!==a.pins.length)
+    memoryError('INVALID_INPUT','Invalid recall fact page');
+  const ctx=createMemorySourceReadScope(nativeCtx),repository=readRepository(ctx,a);
+  const authority=await repository.authority(undefined,'read');
+  const sources=new ConvexMemoryRepository(withNativeSnapshotReads(nativeCtx,ctx),a.reference,'read');
+  const checked=await readInBatches(a.pins,async pin=>{
+    const row=await ctx.db.get('facts',pin.id);
+    if(!row||row.tenantId!==repository.scope.tenantId||row.memorySpaceId!==repository.scope.memorySpaceId
+      ||await semanticHash(canonicalMemoryValue(row))!==pin.payloadHash)
+      memoryError('STALE_SOURCE','Recall fact changed between search and hydration');
+    const fact=await repository.currentFact(row,authority);
+    if(!fact)return null;
+    const bindings=emptyBindings();
+    await captureRecallFact(bindings,fact,await sources.getSource(fact.lineage.sourceId,'canViewFacts'));
+    return {fact,bindings};
+  });
+  await new ConvexMemoryRepository(nativeCtx,a.reference,'read').recheckAuthority();
+  const visible=checked.filter(row=>row!==null);
+  return {facts:visible.map(row=>row.fact),bindings:mergeRecallBindings(visible.map(row=>row.bindings))};
+}
+export const readFactPage=internalQuery({
+  args:{...readArgs,pins:v.array(v.object({id:v.id('facts'),payloadHash:v.string()}))},handler:readRecallFactPageHandler,
+});
 type RecallRankInput=ReadArgs&{vectors:VectorRead;facts:FactRead;rawHitCount:number;deferSourcePages?:true;benchProfile?:"baseline"|"reserve"|"slate"};
 function isWindowsRehearsalRecall(a:ReadArgs):boolean {
   const match=/^windows-lme-([a-f0-9]{22})$/.exec(a.reference.tenantId);
@@ -393,7 +415,8 @@ const finalRecallDeliveryRef=makeFunctionReference('runtimeMemoryQuery:finalReca
 const prepareReadsRef=makeFunctionReference('runtimeMemoryQuery:prepareReads') as unknown as FunctionReference<'query','internal',ReadArgs,Awaited<ReturnType<typeof prepareRecallReadsHandler>>>;
 const readMatchesRef=makeFunctionReference('runtimeMemoryQuery:readMatches') as unknown as FunctionReference<'query','internal',Parameters<typeof readRecallMatchesHandler>[1],Awaited<ReturnType<typeof readRecallMatchesHandler>>>;
 const readVectorPageRef=makeFunctionReference('runtimeMemoryQuery:readVectorPage') as unknown as FunctionReference<'query','internal',RecallReadInput,VectorRead>;
-const readFactPhaseRef=makeFunctionReference('runtimeMemoryQuery:readFactPhase') as unknown as FunctionReference<'query','internal',ReadArgs,FactRead>;
+const readFactPhaseRef=makeFunctionReference('runtimeMemoryQuery:readFactPhase') as unknown as FunctionReference<'query','internal',ReadArgs,FactPlan|FactRead>;
+const readFactPageRef=makeFunctionReference('runtimeMemoryQuery:readFactPage') as unknown as FunctionReference<'query','internal',FactPageInput,Awaited<ReturnType<typeof readRecallFactPageHandler>>>;
 const rankReadPhasesRef=makeFunctionReference('runtimeMemoryQuery:rankReadPhases') as unknown as FunctionReference<'query','internal',RecallRankInput,Awaited<ReturnType<typeof rankRecallPhaseHandler>>>;
 
 type SourcePageInput=ReadArgs&{ids:string[];expand:boolean};
@@ -410,17 +433,29 @@ export const readRecallSourcePage=internalQuery({
 const sourcePageRef=makeFunctionReference('runtimeMemoryQuery:readRecallSourcePage') as unknown as
   FunctionReference<'query','internal',SourcePageInput,Awaited<ReturnType<typeof readRecallSourcePageHandler>>>;
 
+async function hydratePages<T,R>(items:T[],read:(page:T[])=>Promise<R>) {
+  const pages:T[][]=[];
+  for(let i=0;i<items.length;i+=RECALL_HYDRATION_PAGE_SIZE)pages.push(items.slice(i,i+RECALL_HYDRATION_PAGE_SIZE));
+  return await readInBatches(pages,read);
+}
+export async function readRecallFactPages(ctx:ActionCtx,a:ReadArgs):Promise<FactRead> {
+  const plan=await ctx.runQuery(readFactPhaseRef,a);
+  if(!('pins' in plan))return plan;
+  const pages=await hydratePages(plan.pins,pins=>ctx.runQuery(readFactPageRef,{...a,pins}));
+  return {facts:pages.flatMap(page=>page.facts),candidateWorkBound:plan.candidateWorkBound,
+    bindings:mergeRecallBindings(pages.map(page=>page.bindings))};
+}
+
 async function readRecallInPages(ctx:ActionCtx,a:RecallReadInput) {
   const {hits,...read}=a;
-  const pages:Promise<VectorRead>[]=[];
-  for(let i=0;i<hits.length;i+=RECALL_HYDRATION_PAGE_SIZE)
-    pages.push(ctx.runQuery(readVectorPageRef,{...read,hits:hits.slice(i,i+RECALL_HYDRATION_PAGE_SIZE)}));
-  const [factResult,...vectorResults]=await Promise.allSettled([ctx.runQuery(readFactPhaseRef,read),...pages] as const);
-  const vectorPages=vectorResults.map(result=>{
-    if(result.status==='rejected')throw result.reason;
-    return result.value;
-  });
+  // Drain all started work. A faster failure in a later page must never
+  // change the original vector-first failure order or emit partial results.
+  const [vectorResult,factResult]=await Promise.allSettled([
+    hydratePages(hits,page=>ctx.runQuery(readVectorPageRef,{...read,hits:page})),readRecallFactPages(ctx,read),
+  ]);
+  if(vectorResult.status==='rejected')throw vectorResult.reason;
   if(factResult.status==='rejected')throw factResult.reason;
+  const vectorPages=vectorResult.value;
   const vectors={seeds:vectorPages.flatMap(page=>page.seeds),bindings:mergeRecallBindings(vectorPages.map(page=>page.bindings))};
   const start=Date.now();
   const ranked=await ctx.runQuery(rankReadPhasesRef,{...read,vectors,facts:factResult.value,rawHitCount:hits.length,
@@ -454,8 +489,11 @@ export async function finishPublicRecall(ctx:ActionCtx,a:ReadArgs,embedded:Await
       :q.eq('scopeProfileKey',vectorScopeKey(scope.tenantId,scope.memorySpaceId,a.profile.profileId)),
   });
   const input={...a,...(startedAt===undefined?{}:{retrievalStartedAt:startedAt}),hits:hits.map(hit=>({id:hit._id,score:hit._score}))};
-  // Sandbox rollout. Other callers retain the original same-query path.
-  const usePages=process.env.CORTEX_PUBLIC_RECALL_PAGED==='1'&&a.input.memory!==undefined&&hits.length>RECALL_HYDRATION_PAGE_SIZE;
+  // The vector and fact channels can be completely disjoint. Bound both
+  // before expansion, even when very few vectors matched. Keep small reads
+  // in one snapshot and preserve the legacy no-effort repository contract.
+  const usePages=a.input.memory!==undefined&&(
+    hits.length>RECALL_HYDRATION_PAGE_SIZE||directLimit(a.input)>2*RECALL_HYDRATION_PAGE_SIZE);
   const read=await (usePages?readRecallInPages(ctx,input):ctx.runQuery(readMatchesRef,input));
   const recall=await completeRecallDelivery({clock,finalDelivery:async()=>await ctx.runMutation(finalRecallDeliveryRef,{reference:a.reference,bindings:read.bindings})},
     a.input,a.profile.profileId,read.vectorItems,read.facts,read.effortResult,startedAt);

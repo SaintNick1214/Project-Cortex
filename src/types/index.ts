@@ -653,7 +653,10 @@ export interface MemoryEntry extends GraphCaptureMetadata {
   content: string;
   contentType: ContentType;
   embedding?: number[];
-  sourceType: SourceType;
+  /** External evidence is a managed recall result, never a legacy write type. */
+  sourceType: SourceType | "external";
+  attribution?: "unverified_external";
+  sourceLineage?: import("../domain/contracts.js").SourceLineage;
   sourceUserId?: string;
   sourceUserName?: string;
   sourceTimestamp: number;

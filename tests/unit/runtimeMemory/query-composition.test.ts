@@ -138,10 +138,10 @@ async function populatedPublicFixture(withVectors=false,effortAware=false,effort
   return f;
 }
 it('bounds concurrent candidate checks and preserves row order on out-of-order completions', async()=>{
-  const {readFactPages}=await import('../../../convex-dev/runtimeMemoryRepository');
+  const {readInBatches}=await import('../../../convex-dev/runtimeMemoryRepository');
   const rows=Array.from({length:19},(_,i)=>i);
   let active=0,peak=0;
-  const received=await readFactPages(rows,async i=>{
+  const received=await readInBatches(rows,async i=>{
     peak=Math.max(peak,++active);
     for(let n=0;n<8-i%8;n++)await Promise.resolve();
     active--;
@@ -151,9 +151,9 @@ it('bounds concurrent candidate checks and preserves row order on out-of-order c
   expect(received).toEqual(rows);
 });
 it('rejects in source order, drains the failed page and does not open another page',async()=>{
-  const {readFactPages}=await import('../../../convex-dev/runtimeMemoryRepository');
+  const {readInBatches}=await import('../../../convex-dev/runtimeMemoryRepository');
   const checked:number[]=[];
-  await expect(readFactPages(Array.from({length:19},(_,i)=>i),async i=>{
+  await expect(readInBatches(Array.from({length:19},(_,i)=>i),async i=>{
     if(i===1)await Promise.resolve();
     checked.push(i);
     if(i===1||i===3)throw new Error("denied "+i);
@@ -172,7 +172,7 @@ it.each([false,true])('split hydration preserves rank, ordering and witnesses at
   const pages=[];
   for(let i=0;i<selected.length;i+=query.RECALL_HYDRATION_PAGE_SIZE)
     pages.push(await query.readRecallVectorPageHandler(f.ctx,{...a,hits:selected.slice(i,i+query.RECALL_HYDRATION_PAGE_SIZE)}));
-  const facts=await query.readRecallFactPhaseHandler(f.ctx,a);
+  const facts=await query.readRecallFactPages(f.action,a);
   const vectors={seeds:pages.flatMap(page=>page.seeds),bindings:{
     sources:pages.flatMap(page=>page.bindings.sources),facts:[],vectors:pages.flatMap(page=>page.bindings.vectors),
   }};
@@ -183,9 +183,10 @@ it.each([false,true])('split hydration preserves rank, ordering and witnesses at
   expect({...split,effortResult:undefined}).toEqual({...whole,effortResult:undefined});
   if(effortAware) {
     const embedding={profile,vectors:[Array.from({length:1536},(_,i)=>i===0?1:0)]};
-    const environment=jest.replaceProperty(process,'env',{...process.env,CORTEX_PUBLIC_RECALL_PAGED:'0'});
-    const baseline=await query.finishPublicRecall(f.action,a,embedding,{now:()=>clock});
-    environment.replaceValue({...process.env,CORTEX_PUBLIC_RECALL_PAGED:'1'});
+    const original=await query.readRecallMatchesHandler(f.ctx,{...a,hits:selected.map(hit=>({...hit,score:0.9})),retrievalStartedAt:clock});
+    const {completeRecallDelivery}=await import('../../../convex-dev/runtimeMemoryServices');
+    const baseline=await completeRecallDelivery({clock:{now:()=>clock},finalDelivery:()=>query.finalRecallDeliveryHandler(f.ctx,
+      {reference:f.reference,bindings:original.bindings})},a.input,profile.profileId,original.vectorItems,original.facts,original.effortResult,clock);
     f.rpc.length=0;
     const paged=await query.finishPublicRecall(f.action,a,embedding,{now:()=>clock});
     expect(paged).toEqual(baseline);
@@ -203,6 +204,72 @@ it.each([false,true])('split hydration preserves rank, ordering and witnesses at
   await expect(query.finalRecallDeliveryHandler(f.ctx,{reference:f.reference,bindings:split.bindings})).rejects.toBeInstanceOf(ConvexError);
   expect(calls).toBe(0);
 });
+it.each([0, 1, 8, 9])("pages a broad fact search with %i vectors and ranks exactly once", async hitCount => {
+  const f = await populatedPublicFixture(true, true, "normal", 25);
+  f.action.vectorSearch = (async () => f.db.table("runtimeMemoryVectors").slice(0, hitCount)
+    .map(row => ({ _id: row._id as Id<"runtimeMemoryVectors">, _score: 0.9 }))) as ActionCtx["vectorSearch"];
+  const embedding = { profile, vectors: [Array.from({ length: 1536 }, (_, i) => i === 0 ? 1 : 0)] };
+  f.rpc.length = 0;
+  const value = await query.finishPublicRecall(f.action, { ...f.args, profile }, embedding, { now: () => clock });
+  expect(f.rpc.filter(name => name === "runtimeMemoryQuery:readFactPage")).toHaveLength(4);
+  expect(f.rpc.filter(name => name === "runtimeMemoryQuery:readVectorPage")).toHaveLength(Math.ceil(hitCount / 8));
+  expect(f.rpc.filter(name => name === "runtimeMemoryQuery:rankReadPhases")).toHaveLength(1);
+  expect(f.rpc.at(-1)).toBe("runtimeMemoryQuery:finalRecallDelivery");
+  expect(new Set(value.items.map(item => item.type + ":" + item.id)).size).toBe(value.items.length);
+  expect(value.items.length).toBeGreaterThan(0);
+  expect(calls).toBe(0);
+});
+
+it("rejects empty, oversized and repeated fact pins and preserves search order across page completion", async () => {
+  const f = await populatedPublicFixture(false, true, "normal", 19);
+  const a = { ...f.args, profile };
+  const plan = await query.readRecallFactPhaseHandler(f.ctx, a);
+  if (!("pins" in plan)) throw new Error("Missing fact search pins");
+  expect(plan.pins).toHaveLength(19);
+  for (const pins of [[], plan.pins.slice(0, 9), [plan.pins[0]!, plan.pins[0]!]]) {
+    await expect(query.readRecallFactPageHandler(f.ctx, { ...a, pins })).rejects.toMatchObject({ data: { code: "INVALID_INPUT" } });
+  }
+  const run = f.action.runQuery.bind(f.action);
+  const completion: number[] = [];
+  let release!: () => void;
+  const last = new Promise<void>(resolve => { release = resolve; });
+  const action = { ...f.action, runQuery: (async (ref, input) => {
+    const result = await run(ref, input);
+    if (getFunctionName(ref) === "runtimeMemoryQuery:readFactPage") {
+      const { pins } = input as { pins: typeof plan.pins };
+      if (pins.length === 3) release();
+      else await last;
+      completion.push(pins.length);
+    }
+    return result;
+  }) as ActionCtx["runQuery"] };
+  const paged = await query.readRecallFactPages(action, a);
+  expect(completion).toEqual([3, 8, 8]);
+  expect(paged.facts.map(row => row._id)).toEqual(plan.pins.map(pin => pin.id));
+  expect(paged.bindings.facts.map(row => row.factId)).toEqual(paged.facts.map(row => row.factId));
+  expect(paged.candidateWorkBound).toBe(false);
+});
+
+it.each(["grant", "row"] as const)("rejects a changed %s between the search and a fact page", async fault => {
+  const f = await populatedPublicFixture(false, true, "normal", 25);
+  const run = f.action.runQuery.bind(f.action);
+  const action = { ...f.action, runQuery: (async (ref, input) => {
+    const result = await run(ref, input);
+    if (getFunctionName(ref) === "runtimeMemoryQuery:readFactPhase") {
+      if (fault === "grant") f.grant.revokedAt = clock;
+      else f.db.table("facts")[10]!.fact = "Changed after search";
+    }
+    return result;
+  }) as ActionCtx["runQuery"] };
+  const embedding = { profile, vectors: [Array.from({ length: 1536 }, (_, i) => i === 0 ? 1 : 0)] };
+  f.rpc.length = 0;
+  await expect(query.finishPublicRecall(action, { ...f.args, profile }, embedding, { now: () => clock }))
+    .rejects.toMatchObject({ data: { code: fault === "grant" ? "FORBIDDEN" : "STALE_SOURCE" } });
+  expect(f.rpc).not.toContain("runtimeMemoryQuery:rankReadPhases");
+  expect(f.rpc).not.toContain("runtimeMemoryQuery:finalRecallDelivery");
+  expect(calls).toBe(0);
+});
+
 it('actual populated public API shares bounded evidence traversal and retains independent governed delivery',async()=>{
   const f=await populatedPublicFixture(false,true);f.rpc.length=0;
   const actual=await invoke(memory.recall,f.action as never,{...f.input,tenantId:f.reference.tenantId,memorySpaceId:f.reference.memorySpaceId}) as Awaited<ReturnType<CompleteRecallDelivery>>;

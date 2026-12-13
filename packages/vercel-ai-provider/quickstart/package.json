@@ -1,6 +1,6 @@
 {
   "name": "@cortexmemory/vercel-ai-quickstart",
-  "version": "1.6.0",
+  "version": "1.7.0",
   "private": true,
   "license": "UNLICENSED",
   "description": "Cortex Memory + Vercel AI SDK Quickstart Demo",
@@ -19,12 +19,13 @@
     "convex:deploy": "convex deploy"
   },
   "dependencies": {
-    "@ai-sdk/openai": "^4.0.83",
-    "@ai-sdk/react": "^4.0.130",
+    "@ai-sdk/openai": "4.0.83",
+    "@ai-sdk/provider": "4.0.21",
+    "@ai-sdk/react": "4.0.130",
     "@anthropic-ai/sdk": "^0.131.0",
     "@cortexmemory/sdk": "file:../../..",
     "@cortexmemory/vercel-ai-provider": "file:..",
-    "ai": "^7.0.127",
+    "ai": "7.0.127",
     "convex": "1.51.2",
     "framer-motion": "^14.0.0",
     "neo4j-driver": "^6.2.0",

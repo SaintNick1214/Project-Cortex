@@ -1,3 +1,4 @@
+import { isFactExtractionEligible } from "../src/domain/sources";
 /** Independent worker/operator boundary derived only from reviewed runtimeAuth/02B. */
 import { ConvexError, v, type GenericValidator } from "convex/values";
 import type { MutationCtx, QueryCtx } from "./_generated/server";
@@ -7,6 +8,7 @@ import { recheckAuthority } from "./runtimeAuth";
 import { assertSourceLineage } from "../src/domain/sources";
 import { normalizeSourceText, semanticHash } from "../src/domain/profile";
 import { canonicalMemoryValue } from "./runtimeMemoryRepository";
+import { hasExternalEvidenceAncestry } from "./runtimeSourceDependencies";
 
 export function workerDeny(code: "FORBIDDEN" | "INVALID_INPUT" | "UNSUPPORTED_OPERATION" = "FORBIDDEN"): never {
   throw new ConvexError({ version: 1, code, message: code === "UNSUPPORTED_OPERATION"
@@ -76,7 +78,7 @@ function validateFact(fact: Doc<"facts"> | null, expected: FactExpectation): ass
     || (fact.validUntil !== undefined && (!validStoredTime(fact.validUntil) || fact.validUntil <= now))
     || (fact.validFrom !== undefined && fact.validUntil !== undefined && fact.validUntil <= fact.validFrom)
     || fact.lineage.sourceId !== expected.sourceId || fact.lineage.sourceEventId !== expected.sourceEventId
-    || fact.lineage.sourceRevision !== expected.sourceRevision || fact.lineage.role === "assistant"
+    || fact.lineage.sourceRevision !== expected.sourceRevision || !isFactExtractionEligible(fact.lineage)
     || (fact.sourceType !== "manual" && fact.sourceType !== "tool")
     || (fact.sourceType === "tool") !== (fact.lineage.role === "tool")) workerDeny();
   assertSourceLineage(fact.lineage);
@@ -117,6 +119,9 @@ export async function canonicalFact(ctx: Pick<QueryCtx, "db">, reference: Runtim
   await recheckAuthority(ctx, reference, { capability: "read", resource: sourceResource });
   const source = await scopedSource(ctx, authority, expected.sourceId);
   validateSource(source, fact);
+  // Legacy graph jobs also read existing rows. A tool role alone cannot
+  // establish that the underlying evidence is independent of an archive.
+  if (await hasExternalEvidenceAncestry(ctx, source, source.lineage)) workerDeny();
   const factSnapshot = canonicalMemoryValue(fact);
   const sourceSnapshot = canonicalMemoryValue(source);
   const actualHash = await semanticHash(source.content);
@@ -126,6 +131,7 @@ export async function canonicalFact(ctx: Pick<QueryCtx, "db">, reference: Runtim
   await recheckAuthority(ctx, reference, { capability: "tool", resource: sourceResource });
   await recheckAuthority(ctx, reference, { capability: "read", resource });
   await recheckAuthority(ctx, reference, { capability: "read", resource: sourceResource });
+  if (await hasExternalEvidenceAncestry(ctx, source, source.lineage)) workerDeny();
   // Reload canonical rows after those checkpoints. Exact snapshots prove the reloaded bytes match
   // the verified digest without introducing another asynchronous digest after the final checks.
   // Convex reads/writes share one transaction snapshot; fixture hooks model changes at awaited seams.

@@ -1,4 +1,5 @@
 import { beliefSlot } from "../src/domain/belief-plan";
+import { isFactExtractionEligible } from "../src/domain/sources";
 import { deliveryExpiresAt } from "./runtimeDelivery";
 /** Scoped Convex adapters. Every sensitive operation reloads the persisted grant. */
 import { ConvexError } from "convex/values";
@@ -16,6 +17,7 @@ import { managedSourceIsCurrent } from "./runtimeDataAuth";
 import type { EmbeddingProfile } from "../src/domain/profile";
 import type { ContextSourcePermission } from "../src/domain/context-witness";
 import { enqueueFactProjection } from "./runtimeGraph";
+import { assertSourceWitnessesNotErased, registerSourceDependencies, hasExternalEvidenceAncestry } from "./runtimeSourceDependencies";
 
 export type DerivedCommit = Parameters<MemoryRepository["commitDerived"]>[0];
 export type FactQuery = Parameters<MemoryRepository["listFacts"]>[0];
@@ -96,10 +98,9 @@ export function vectorOwnerScopeKey(tenantId: string, memorySpaceId: string, pro
   return JSON.stringify([tenantId, memorySpaceId, profileId, principalId]);
 }
 
-/** Query/mutation adapter. Only a real mutation ctx can write. */
-/** Read-only work within a single native snapshot. Settle each page before
- * propagating the first error in original search order. Never cache a verdict. */
-export async function readFactPages<T, R>(items: readonly T[], read: (item: T) => Promise<R>): Promise<R[]> {
+/** Bound both concurrent native queries and work inside a query. Settle a
+ * batch before propagating the first error in original order. */
+export async function readInBatches<T, R>(items: readonly T[], read: (item: T) => Promise<R>): Promise<R[]> {
   const values: R[] = [];
   for (let start = 0; start < items.length; start += 8) {
     const results = await Promise.allSettled(items.slice(start, start + 8).map(async item => read(item)));
@@ -111,6 +112,7 @@ export async function readFactPages<T, R>(items: readonly T[], read: (item: T) =
   return values;
 }
 
+/** Query/mutation adapter. Only a real mutation ctx can write. */
 export class ConvexMemoryRepository {
   readonly scope: TrustedMemoryScope;
   constructor(private readonly ctx: Pick<QueryCtx, "db"> & Partial<Pick<QueryCtx, "runQuery">> & Partial<Pick<MutationCtx, "scheduler">>, private readonly reference: RuntimeAuthorityReference,
@@ -129,7 +131,8 @@ export class ConvexMemoryRepository {
     if (!this.writer || this.capability !== "write") memoryError("FORBIDDEN", "A write-authorized mutation is required");
     return this.writer;
   }
-  async getSource(sourceId: string, permission?: ContextSourcePermission, deadlines?: number[]): Promise<SourceContent | null> {
+  async getSource(sourceId: string, permission?: ContextSourcePermission, deadlines?: number[]):
+    Promise<(SourceContent & Pick<Doc<"runtimeMemorySources">, "transcriptOrigin">) | null> {
     await this.authority();
     const row = await readManagedSourceUniqueRow(this.ctx, this.scope.tenantId, this.scope.memorySpaceId, sourceId);
     if (!row) return null;
@@ -142,6 +145,9 @@ export class ConvexMemoryRepository {
     const db = this.writeDb();
     await this.authority(sourceResource(source));
     assertSourceLineage(source.lineage);
+    await assertSourceWitnessesNotErased(this.ctx, this.scope, [{ ...source.lineage, contentHash: source.contentHash }]);
+    if (source.lineage.role === "assistant" || source.lineage.role === "tool") await registerSourceDependencies(this.ctx as MutationCtx, this.scope,
+      { kind: "source", id: source.lineage.sourceId, revision: source.lineage.sourceRevision }, source.contextSourceWitnesses ?? [], source.artifactContextWitnesses ?? []);
     if (source.ownerPrincipalId !== this.scope.principalId || source.tombstonedAt !== undefined
       || normalizeSourceText(source.content) !== source.content || await semanticHash(source.content) !== source.contentHash
       || !Number.isFinite(source.createdAt) || source.createdAt < 0 || source.createdAt > 8.64e15) {
@@ -191,6 +197,7 @@ export class ConvexMemoryRepository {
     if (!source || !sameReference(source.lineage, input.source) || !sameReference(source.lineage, input.identity)) {
       memoryError("STALE_SOURCE", "Source event/revision is no longer current");
     }
+    if (source.lineage.role !== "user" && (input.identity.stage !== "vectors" || input.facts?.length) && await hasExternalEvidenceAncestry(this.ctx, this.scope, source.lineage)) memoryError(source.lineage.role === "external" ? "INVALID_INPUT" : "CAPABILITY_UNAVAILABLE", "External evidence cannot become authoritative user facts");
     const profile = input.vectors?.length ? await this.selectedProfile("embedding.memory", input.embeddingRunBudgetId) : DEFAULT_EMBEDDING_PROFILE;
     for (const vector of input.vectors ?? []) assertProfileMatches(vector.profile, profile);
     const receiptId = await processingIdentityKey(input.identity);
@@ -236,7 +243,7 @@ export class ConvexMemoryRepository {
       if (factIds.has(fact.factId) || fact.ownerPrincipalId !== source.ownerPrincipalId
         || fact.tenantId !== source.tenantId || fact.memorySpaceId !== source.memorySpaceId
         || canonicalMemoryValue(fact.lineage) !== canonicalMemoryValue(source.lineage)
-        || source.lineage.role === "assistant" || !fact.extractionPolicyVersion.trim()
+        || !isFactExtractionEligible(source.lineage) || !fact.extractionPolicyVersion.trim()
         || !Number.isFinite(fact.confidence) || fact.confidence < 0 || fact.confidence > 100
         || !fact.fact.trim() || !Number.isSafeInteger(fact.version) || fact.version < 1) memoryError("INVALID_INPUT", "Invalid attributed fact");
       factIds.add(fact.factId);
@@ -307,9 +314,12 @@ export class ConvexMemoryRepository {
     return row ? stripSystem(row) : null;
   }
   /** Derived rows whose source was deleted/changed are excluded; grant denial still throws. */
-  private async visibleSource(sourceId: string, authority: RuntimeAuthority, permission: "canViewFacts" | "canViewMemories", deadlines?: number[]): Promise<SourceContent | null> {
+  private async visibleSource(sourceId: string, authority: RuntimeAuthority, permission: "canViewFacts" | "canViewMemories",
+    deadlines?: number[], vector?: Pick<Doc<"runtimeMemoryVectors">, "ownerPrincipalId">): Promise<SourceContent | null> {
     const row = await readManagedSourceUniqueRow(this.ctx, this.scope.tenantId, this.scope.memorySpaceId, sourceId);
-    if (!row || row.tombstonedAt !== undefined || (authority.resourceAccess === "own" && row.ownerPrincipalId !== authority.principalId)) return null;
+    // Check the vector owner and current visibility against the same canonical row.
+    if (!row || row.tombstonedAt !== undefined || (vector && vector.ownerPrincipalId !== row.ownerPrincipalId)
+      || (authority.resourceAccess === "own" && row.ownerPrincipalId !== authority.principalId)) return null;
     const reader = createAuthorityReader(this.ctx);
     if (await reader.hasTombstone({ tenantId: this.scope.tenantId, memorySpaceId: this.scope.memorySpaceId, resourceType: "source", resourceId: sourceId })
       || await reader.hasTombstone({ tenantId: this.scope.tenantId, resourceType: "source", resourceId: sourceId })) return null;
@@ -368,7 +378,8 @@ export class ConvexMemoryRepository {
         || await reader.hasTombstone({ tenantId: this.scope.tenantId, resourceType: "fact", resourceId: row.factId })) return null;
       const source = await this.visibleSource(row.lineage.sourceId, authority, "canViewFacts");
       if (!source || !sameReference(source.lineage, row.lineage) || source.ownerPrincipalId !== row.ownerPrincipalId
-        || row.lineage.role === "assistant" || canonicalMemoryValue(row.lineage) !== canonicalMemoryValue(source.lineage)) return null;
+        || !isFactExtractionEligible(row.lineage) || canonicalMemoryValue(row.lineage) !== canonicalMemoryValue(source.lineage)) return null;
+      if (source.lineage.role !== "user" && await hasExternalEvidenceAncestry(this.ctx, this.scope, source.lineage)) return null;
       const { _creationTime: _creationTime, tombstonedAt: _tombstonedAt, processingReceiptId: _receipt,
         lineage, ownerPrincipalId, extractionPolicyVersion, ...record } = row;
       // fact-extraction is an old schema-only source type; fresh runtime writes use manual/tool.
@@ -376,16 +387,25 @@ export class ConvexMemoryRepository {
       const sourceType = record.sourceType;
       return { ...record, sourceType, lineage, ownerPrincipalId, extractionPolicyVersion };
   }
-  async searchFactCandidates(text: string, limit: number, paged = false): Promise<{facts:DerivedFact[];candidateWorkBound:boolean}> {
+  private async searchFactRows(text: string, limit: number) {
     boundedLimit(limit); const authority = await this.authority(undefined,"read");
     const rows = await this.ctx.db.query("facts").withSearchIndex("by_content",q => {
       const indexed = q.search("fact",text.slice(0,1024)).eq("tenantId",this.scope.tenantId).eq("memorySpaceId",this.scope.memorySpaceId);
       return authority.resourceAccess === "own" ? indexed.eq("ownerPrincipalId",authority.principalId) : indexed;
     }).take(limit);
-    if (paged) {
-      const results = await readFactPages(rows, row => this.currentFact(row, authority));
-      return { facts: results.filter((fact): fact is DerivedFact => fact !== null), candidateWorkBound: rows.length === limit };
-    }
+    return { rows, authority };
+  }
+  // Select relevance once. Returning only pins keeps raw rows inside the authorized
+  // query and prevents offset drift when a later hydration page reads a new snapshot.
+  async searchFactPins(text: string, limit: number) {
+    const { rows } = await this.searchFactRows(text, limit);
+    const pins = await readInBatches(rows, async row => ({
+      id: row._id, payloadHash: await semanticHash(canonicalMemoryValue(row)),
+    }));
+    return { pins, candidateWorkBound: rows.length === limit };
+  }
+  async searchFactCandidates(text: string, limit: number): Promise<{facts:DerivedFact[];candidateWorkBound:boolean}> {
+    const { rows, authority } = await this.searchFactRows(text, limit);
     const facts: DerivedFact[]=[]; for(const row of rows) {const fact=await this.currentFact(row,authority);if(fact)facts.push(fact);} return {facts,candidateWorkBound:rows.length===limit};
   }
   async searchFacts(text:string,limit:number):Promise<DerivedFact[]>{return (await this.searchFactCandidates(text,limit)).facts;}
@@ -415,8 +435,9 @@ export class ConvexMemoryRepository {
         memorySpaceId: row.memorySpaceId, ownerPrincipalId: row.ownerPrincipalId }, "read");
       if (row.validUntil !== undefined) deadlines.push(row.validUntil);
       const source = await this.getSource(row.lineage.sourceId, "canViewFacts", deadlines);
-      if (!source || source.ownerPrincipalId !== row.ownerPrincipalId || source.lineage.role === "assistant"
+      if (!source || source.ownerPrincipalId !== row.ownerPrincipalId || !isFactExtractionEligible(source.lineage)
         || canonicalMemoryValue(source.lineage) !== canonicalMemoryValue(row.lineage)) memoryError("STALE_SOURCE", "Consumed recall fact lost source attribution");
+      if (source.lineage.role !== "user" && await hasExternalEvidenceAncestry(this.ctx, this.scope, source.lineage)) memoryError("STALE_SOURCE", "External evidence is not an authoritative fact");
       const { _creationTime: _creationTime, tombstonedAt: _tombstone, processingReceiptId: _receipt, ...payload } = row;
       if (await semanticHash(canonicalMemoryValue(payload)) !== expected.payloadHash) memoryError("STALE_SOURCE", "Consumed recall fact changed before delivery");
     }
@@ -459,17 +480,19 @@ export class ConvexMemoryRepository {
       const row = await this.ctx.db.get("runtimeMemoryVectors", hit.id);
       if (!row || row.tenantId !== this.scope.tenantId || row.memorySpaceId !== this.scope.memorySpaceId
         || row.profileId !== profile.profileId || canonicalMemoryValue(row.profile) !== canonicalMemoryValue(profile) || !Number.isFinite(hit.score)) continue;
-      const sourceRow = await readManagedSourceUniqueRow(this.ctx, this.scope.tenantId, this.scope.memorySpaceId, row.sourceId);
-      if (!sourceRow || sourceRow.tombstonedAt !== undefined || row.ownerPrincipalId !== sourceRow.ownerPrincipalId
-        || (authority.resourceAccess === "own" && sourceRow.ownerPrincipalId !== authority.principalId)) continue;
-      const source = await this.visibleSource(row.sourceId, authority, "canViewMemories", deadlines);
+      const source = await this.visibleSource(row.sourceId, authority, "canViewMemories", deadlines, row);
+      if (!source) continue;
       const chunk = await this.findChunk(row.chunkId);
       const vector = stripVector(row);
       const receipt = await this.ctx.db.query("runtimeMemoryReceipts").withIndex("by_scope_receipt", (q) =>
         q.eq("tenantId", this.scope.tenantId).eq("memorySpaceId", this.scope.memorySpaceId).eq("receiptId", vector.processingReceiptId)).unique();
-      if (!source || !chunk || !receipt || !sameReference(source.lineage, receipt.identity)) continue;
+      if (!chunk || !receipt || !sameReference(source.lineage, receipt.identity)) continue;
       try {
-        if (isCurrentAuthorizedVector(vector, source, chunk, this.scope, profile)) matches.push({ vector, source, chunk, score: hit.score });
+        if (isCurrentAuthorizedVector(vector, source, chunk, this.scope, profile)) {
+          const derived = (source.lineage.role === "tool" || source.lineage.role === "assistant")
+            && await hasExternalEvidenceAncestry(this.ctx, source, source.lineage);
+          matches.push({ vector, source, chunk, score: hit.score, ...(derived ? { externalDependency: true as const } : {}) });
+        }
       } catch (error) {
         if (!(error instanceof Error) || !error.message.startsWith("PROFILE_NOT_READY:")) throw error;
       }
