@@ -40,7 +40,13 @@ describe("current canonical catalog prospective integration",()=>{
   it.each(["basic","vercel-ai-quickstart","chat-sdk"] as const)("%s full schema/app preflight is write-free at an absent destination",async id=>{
     const parent=await root(),target=path.join(parent,"prospective"),before=await tree(parent);
     const prepared=await prepareTemplateInit(target,id,inputs());
-    expect(prepared.template.version).toBe("1.7.0");
+    expect(prepared.template.version).toBe(id === "vercel-ai-quickstart" ? "1.7.1" : "1.7.0");
+    if (id === "vercel-ai-quickstart") {
+      for (const file of ["lib/chat.ts", "lib/agents/memory-agent.ts"]) {
+        const source = Buffer.from(prepared.baseline.files[file].content, "base64").toString();
+        expect(source).toContain('openai("gpt-6-luna")');
+      }
+    }
     const app = JSON.parse(Buffer.from(prepared.baseline.files["package.json"].content, "base64").toString());
     expect(app.dependencies.convex).toBe("1.51.2");
     // Catalog installs resolve without the source project's lockfile.

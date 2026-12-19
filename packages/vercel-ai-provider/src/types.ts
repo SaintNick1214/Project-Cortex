@@ -148,10 +148,10 @@ export interface CortexMemoryConfig {
    * Provides fine-grained control over automatic fact extraction.
    * Uses environment variables by default:
    * - CORTEX_FACT_EXTRACTION=true to enable
-   * - CORTEX_FACT_EXTRACTION_MODEL=gpt-4o to override model
+   * - CORTEX_FACT_EXTRACTION_MODEL=gpt-6-luna to override model
    */
   factExtractionConfig?: {
-    /** Override the fact extraction model (default: uses CORTEX_FACT_EXTRACTION_MODEL or 'gpt-4o-mini') */
+    /** Override the fact extraction model (default: uses CORTEX_FACT_EXTRACTION_MODEL or 'gpt-6-luna') */
     model?: string;
     /** Provider to use ('openai' | 'anthropic', default: auto-detected from API key) */
     provider?: "openai" | "anthropic";

@@ -1,4 +1,6 @@
 import { chat as legacyChat } from "../../lib/chat";
+import { createMemoryAgent } from "../../lib/agents/memory-agent";
+import { streamText } from "ai";
 import { POST as remoteOnly } from "../../app/api/chat/route";
 import { POST as retiredV6 } from "../../app/api/chat-v6/route";
 const manual = (request: Request) => legacyChat(request, false);
@@ -34,7 +36,8 @@ const mockClose = jest.fn(),
   mockAdmin = jest.fn(),
   mockBorrow = jest.fn(),
   mockProviderClose = jest.fn(),
-  mockModel = jest.fn();
+  mockModel = jest.fn(),
+  mockToolLoopAgent = jest.fn();
 const mockSpaceGet = jest.fn(), mockSpaceRegister = jest.fn();
 const mockGet = jest.fn(),
   mockCreate = jest.fn(),
@@ -100,6 +103,10 @@ jest.mock("ai", () => ({
     consumeStream: () => mockConsume(),
   })),
   embed: jest.fn(),
+  stepCountIs: jest.fn(() => () => false),
+  ToolLoopAgent: class {
+    constructor(settings: unknown) { mockToolLoopAgent(settings); }
+  },
 }));
 const request = (body: object, withCookie = true, signal?: AbortSignal) =>
   new Request("http://127.0.0.1:3219/api/chat", {
@@ -144,6 +151,19 @@ beforeEach(() => {
   mockShutdown.mockResolvedValue(undefined);
   mockProviderClose.mockResolvedValue(undefined);
 });
+test("memory agent uses Luna without changing its scoped client lifetime", async () => {
+  const handle = await createMemoryAgent(request(body));
+  expect(mockModel).toHaveBeenCalledWith("gpt-6-luna");
+  expect(mockToolLoopAgent).toHaveBeenCalledWith(expect.objectContaining({
+    providerOptions: { openai: { reasoningEffort: "none" } },
+  }));
+  expect(mockBorrow).toHaveBeenCalledWith(undefined, expect.objectContaining({
+    userId: "owner",
+  }), mockClient);
+  await handle.close();
+  expect(mockProviderClose).toHaveBeenCalledTimes(1);
+  expect(mockShutdown).toHaveBeenCalledTimes(1);
+});
 test.each([remoteOnly, retiredV6])("canonical chat routes refuse app-side dispatch even with ambient model configuration", async route => {
   const response = await route();
   expect(response.status).toBe(410);
@@ -171,6 +191,10 @@ test.each([manual, helper])(
       },
     });
     await Promise.resolve();
+    expect(mockModel).toHaveBeenCalledWith("gpt-6-luna");
+    expect(streamText).toHaveBeenCalledWith(expect.objectContaining({
+      providerOptions: { openai: { reasoningEffort: "none" } },
+    }));
     expect(mockBorrow).toHaveBeenCalledWith(
       undefined,
       expect.objectContaining({

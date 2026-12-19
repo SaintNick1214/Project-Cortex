@@ -45,7 +45,7 @@ describe("Model Resolution Configuration", () => {
     it("has correct defaults for OpenAI fact extraction", async () => {
       const { MODEL_DEFAULTS } = await import("../../src/config");
 
-      expect(MODEL_DEFAULTS.factExtraction.openai).toBe("gpt-4o-2024-11-20");
+      expect(MODEL_DEFAULTS.factExtraction.openai).toBe("gpt-6-luna");
     });
 
     it("has correct defaults for Anthropic fact extraction", async () => {
@@ -59,7 +59,7 @@ describe("Model Resolution Configuration", () => {
     it("has correct defaults for OpenAI conflict resolution", async () => {
       const { MODEL_DEFAULTS } = await import("../../src/config");
 
-      expect(MODEL_DEFAULTS.conflictResolution.openai).toBe("gpt-4o-2024-11-20");
+      expect(MODEL_DEFAULTS.conflictResolution.openai).toBe("gpt-6-luna");
     });
 
     it("has correct defaults for Anthropic conflict resolution", async () => {
@@ -100,7 +100,7 @@ describe("Model Resolution Configuration", () => {
 
       const result = resolveFactExtractionModel(undefined, "openai");
 
-      expect(result).toBe("gpt-4o-2024-11-20");
+      expect(result).toBe("gpt-6-luna");
     });
 
     it("returns Anthropic default when no config or env var", async () => {
@@ -116,7 +116,7 @@ describe("Model Resolution Configuration", () => {
 
       const result = resolveFactExtractionModel();
 
-      expect(result).toBe("gpt-4o-2024-11-20");
+      expect(result).toBe("gpt-6-luna");
     });
 
     it("configModel takes priority over env var", async () => {
@@ -161,7 +161,7 @@ describe("Model Resolution Configuration", () => {
 
       const result = resolveConflictResolutionModel(undefined, "openai");
 
-      expect(result).toBe("gpt-4o-2024-11-20");
+      expect(result).toBe("gpt-6-luna");
     });
 
     it("returns Anthropic default when no config or env vars", async () => {
