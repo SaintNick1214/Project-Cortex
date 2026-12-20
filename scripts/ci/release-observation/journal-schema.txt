@@ -1,0 +1,7 @@
+  ciObservation156Temporary: defineTable({
+    batch:v.string(),role:v.string(),closed:v.boolean(),
+    entries:v.array(v.object({
+      mode:v.string(),state:v.string(),checkedAt:v.number(),requestDigest:v.string(),liability:v.number(),
+      completedAt:v.optional(v.number()),evidence:v.optional(v.string()),
+    })),
+  }),
