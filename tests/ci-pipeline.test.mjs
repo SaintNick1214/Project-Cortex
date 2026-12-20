@@ -210,13 +210,13 @@ test('complete change extraction retains product endpoints after more than 32MiB
   } finally { rmSync(directory, { recursive: true, force: true }); }
 });
 
-test('five bounded offline shards retain every discovered unit exactly once without relaxing exit or case deadlines', () => {
+test('eight bounded offline shards retain every discovered unit exactly once without relaxing exit or case deadlines', () => {
   const workflow = load(readFileSync('.github/workflows/pr-checks.yml', 'utf8'));
   const job = workflow.jobs['code-quality'];
-  assert.deepEqual(job.strategy.matrix.shard, [1, 2, 3, 4, 5]);
+  assert.deepEqual(job.strategy.matrix.shard, [1, 2, 3, 4, 5, 6, 7, 8]);
   assert.equal(job.strategy['fail-fast'], false);
   const command = job.steps.find(step => step.name === 'Pure SDK unit contracts without live environment loading').run;
-  assert.equal(command.trim(), 'npm run build:backend\ntimeout --signal=TERM --kill-after=5s 240s node scripts/ci-contract.mjs offline-unit --shard=${{ matrix.shard }}/5');
+  assert.equal(command.trim(), 'npm run build:backend\ntimeout --signal=TERM --kill-after=5s 240s node scripts/ci-contract.mjs offline-unit --shard=${{ matrix.shard }}/8');
   const observed = [], shardSizes = [], shardCount = job.strategy.matrix.shard.length;
   for (const shard of job.strategy.matrix.shard) {
     const run = spawnSync(process.execPath, [resolve('scripts/ci-contract.mjs'), 'offline-unit', '--listTests', '--json', `--shard=${shard}/${shardCount}`], { cwd: resolve('.'), encoding: 'utf8', timeout: 30000 });
