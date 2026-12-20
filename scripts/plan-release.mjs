@@ -17,7 +17,11 @@ for (const pkg of plan.packages.filter(pkg => !dryRun && (pkg.changed || pkg.rel
   const manifest = readManifest(pkg.folder);
   manifest.version = pkg.version;
   for (const dependency of plan.packages) {
-    if (manifest.dependencies?.[dependency.name]) manifest.dependencies[dependency.name] = `^${dependency.version}`;
+    if (manifest.dependencies?.[dependency.name]) {
+      // CLI backend composition requires the exact SDK and distribution version.
+      manifest.dependencies[dependency.name] = pkg.key === 'cli' && dependency.key === 'sdk'
+        ? dependency.version : `^${dependency.version}`;
+    }
   }
   writeFileSync(`${pkg.folder}/package.json`, JSON.stringify(manifest, null, 2) + '\n');
 }

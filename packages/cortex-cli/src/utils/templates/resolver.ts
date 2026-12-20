@@ -19,6 +19,7 @@ import {
 } from "./contract.js";
 import { compareTemplateVersions, exactTemplateVersion, isTemplateRange, satisfiesTemplateRange } from "./versions.js";
 import { readRegularFile, UnsafeFileError } from "../safe-file.js";
+import { SDK_VERSION } from "../sdk-version.js";
 
 export interface TemplateRuntimeVersions {
   sdk: string;
@@ -26,7 +27,7 @@ export interface TemplateRuntimeVersions {
   convex: string;
 }
 export const templateRuntimeVersions: Readonly<TemplateRuntimeVersions> = Object.freeze({
-  sdk: "0.51.0",
+  sdk: SDK_VERSION,
   provider: "0.51.0",
   convex: "1.51.2",
 });

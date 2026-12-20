@@ -1,4 +1,5 @@
 import { formatCSV } from "../utils/formatting.js";
+import { SDK_VERSION } from "../utils/sdk-version.js";
 import { Command } from "commander";
 import { installSdk, type InstallOptions } from "../utils/install.js";
 import { graphOptions, selectedGraphOptions, printGraphResult } from "./graph.js";
@@ -23,7 +24,7 @@ export function installerOptions(command: Command): Command {
     )
     .option(
       "--sdk-package <path>",
-      "Fixed SDK 0.51.0 directory or tarball for candidate installation",
+      `Fixed SDK ${SDK_VERSION} directory or tarball for candidate installation`,
     )
     .option(
       "--dry-run",

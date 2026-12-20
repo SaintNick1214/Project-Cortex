@@ -4,16 +4,16 @@ CLI for installing the Cortex SDK, managing one selected Convex project, and per
 
 ## Installation and compatibility
 
-These examples describe CLI **0.51.0**, with SDK/provider **0.51.0**, Convex **1.51.2**, and the independently versioned `@cortexmemory/templates` **3.0.0** catalog. The CLI requires **Node.js 24.15.0 or newer**. SDK and application runtime requirements are declared by their own packages; the CLI floor does not change those requirements.
+CLI **0.51.2** pins SDK **0.51.1** for backend installation and template composition. These examples use provider **0.51.1**, Convex **1.51.2** and catalog **3.0.1**. The CLI requires Node.js **24.15.0 or newer**.
 
 ```bash
-npm install -g @cortexmemory/cli@0.51.0
-# Or install a matching published release in your project:
-npm install --save-dev @cortexmemory/cli@0.51.0
+npm install -g @cortexmemory/cli@0.51.2
+# Or install the CLI in your project
+npm install --save-dev @cortexmemory/cli@0.51.2
 npx cortex --help
 ```
 
-For an unpublished release, install the matching local SDK/provider/catalog/CLI archives explicitly. SDK installation and update accept `--sdk-package` for a fixed 0.51.0 directory or tarball; template commands also accept `--provider-package` and `--templates-package`. An unavailable registry release is an error; an older SDK is not substituted. CLI native management uses the selected project's installed Convex 1.51.2 executable rather than a global or arbitrary downloaded executable.
+For an unpublished release, install the matching local SDK, provider, catalog and CLI archives explicitly. Use `--sdk-package` for an SDK directory or tarball matching the CLI's declared SDK version. Template commands also accept `--provider-package` and `--templates-package`. If the selected SDK is unavailable, installation stops. Native management uses the selected project's installed Convex 1.51.2 executable.
 
 ## Quick start
 
@@ -50,10 +50,10 @@ Application templates have their own install/update channel. Catalog versions an
 
 ```bash
 cortex templates list --format json
-cortex templates init demo --template vercel-ai-quickstart --template-version 1.2.0 --catalog-version 1.1.0 --yes
-cortex templates init chat --template chat-sdk --template-version 1.2.0 --catalog-version 1.1.0 --yes
-cortex templates update ./demo --to 1.2.0 --catalog-version 1.1.0 --dry-run
-cortex templates update ./demo --to 1.2.0 --catalog-version 1.1.0
+cortex templates init demo --template vercel-ai-quickstart --template-version 1.7.1 --catalog-version 3.0.1 --yes
+cortex templates init chat --template chat-sdk --template-version 1.7.0 --catalog-version 3.0.1 --yes
+cortex templates update ./demo --to 1.7.1 --catalog-version 3.0.1 --dry-run
+cortex templates update ./demo --to 1.7.1 --catalog-version 3.0.1
 ```
 
 Supported IDs are `basic`, `vercel-ai-quickstart`, and `chat-sdk`. Basic requires npm 11 or newer; Vercel uses npm and Chat uses its declared pnpm manager. Configure the generated app's server credentials, origin, model provider, and backend using its README before starting the app. Foreground `cortex dev` manages Convex; run the application's own development script separately. The generated manifests declare each app's runtime dependencies; a successful build does not certify every possible version permitted by a dependency range.
@@ -77,8 +77,8 @@ For the recognized prior Next app shim that lacks `MutationCtx`, update the app/
 SDK dependency updates, template updates, and graph container lifecycle are separate operations.
 
 ```bash
-cortex update -d local --sdk-version 0.51.0 --convex-version 1.51.2 --sync --dry-run
-cortex update -d local --sdk-version 0.51.0 --convex-version 1.51.2 --sync --yes
+cortex update -d local --sdk-version 0.51.1 --convex-version 1.51.2 --sync --dry-run
+cortex update -d local --sdk-version 0.51.1 --convex-version 1.51.2 --sync --yes
 cortex schema status .
 cortex schema sync . --dry-run
 cortex schema sync .
@@ -87,7 +87,7 @@ cortex schema migrate -d local --dry-run --format json
 cortex schema migrate -d local --format json
 ```
 
-`update` defaults to the pinned SDK 0.51.0/Convex 1.51.2 pair. `convex update` is an alias with the same target/options. `--sync` explicitly synchronizes the owned SDK backend after dependency application. Without it, dependency changes do not imply a backend push. `schema status` inspects installed source; `schema sync` respects the configured functions directory, ownership, and user-edit conflicts. `--overwrite` explicitly backs up and replaces conflicting backend files only. Known canonical Next/Chat layouts use the supported composition; unrelated schemas are not merged by guessing.
+`update` defaults to the pinned SDK 0.51.1/Convex 1.51.2 pair. `convex update` is an alias with the same target/options. `--sync` explicitly synchronizes the owned SDK backend after dependency application. Without it, dependency changes do not imply a backend push. `schema status` inspects installed source; `schema sync` respects the configured functions directory, ownership, and user-edit conflicts. `--overwrite` explicitly backs up and replaces conflicting backend files only. Known canonical Next/Chat layouts use the supported composition; unrelated schemas are not merged by guessing.
 
 `schema references` reports deployed reference coverage. `schema migrate` explicitly resumes the supported backfill, using fixed deployment administrator authority; its dry-run reads the plan without deployment writes. Installation/status/help do not start migration. Operational tables `cortexReferenceTargets`, `cortexReferenceEdges`, `cortexReferenceState`, and `cortexErasureReceipts` hold reference/provenance/control state; they are disclosed exclusions from the user-content export, not additional user-content families.
 
