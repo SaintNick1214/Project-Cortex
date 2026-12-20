@@ -4350,9 +4350,9 @@ function syntheticEngineRole(role, engine = '2.27.4', cleanup = false) {
     if (engine === '2.27.4' || cleanup) driver.notifications.push({ id: syntheticCleanupId });
   }
   role.analysis.tool.version = engine;
-  if (engine === '2.27.6') Object.assign(role.report.runs[0].invocations[0].toolExecutionNotifications.find(n => n.descriptor.id === 'codeql-action/overlay-disabled'), {
+  if (engine === '2.27.6' || engine === '2.27.7') Object.assign(role.report.runs[0].invocations[0].toolExecutionNotifications.find(n => n.descriptor.id === 'codeql-action/overlay-disabled'), {
     message: { text: '' }, timeUtc: '2026-11-02T10:00:30.123Z',
-    properties: { attributes: { reason: 'overall-feature-not-enabled' }, visibility: { statusPage: false, telemetry: true } },
+    properties: { attributes: { reason: engine === '2.27.7' ? 'non-default-queries' : 'overall-feature-not-enabled' }, visibility: { statusPage: false, telemetry: true } },
   });
   if (cleanup) role.report.runs[0].invocations[0].toolExecutionNotifications.push({
     message: { text: '' }, level: 'none', timeUtc: '2026-11-02T10:00:30.123Z',
@@ -4370,7 +4370,7 @@ const syntheticCleanupNote = role => role.report.runs[0].invocations[0].toolExec
 
 test('SYNTHETIC supported engine list is explicit and frozen while the legacy fixture engine stays pinned', () => {
   assert.equal(sourcePolicy.engine, '2.27.3');
-  assert.deepEqual(sourcePolicy.engines, ['2.27.3', '2.27.4', '2.27.6']);
+  assert.deepEqual(sourcePolicy.engines, ['2.27.3', '2.27.4', '2.27.6', '2.27.7']);
   assert.equal(Object.isFrozen(sourcePolicy), true); assert.equal(Object.isFrozen(sourcePolicy.engines), true);
   assert.throws(() => sourcePolicy.engines.push('2.27.5'), TypeError);
   assert.throws(() => sourcePolicy.engines[0] = '2.27.5', TypeError);
@@ -4379,7 +4379,7 @@ test('SYNTHETIC supported engine list is explicit and frozen while the legacy fi
 });
 
 test('SYNTHETIC legacy and successor pairs retain complete coverage and original findings with optional cleanup', async () => {
-  for (const [engine, cleanup] of [['2.27.3', false], ['2.27.4', false], ['2.27.4', true], ['2.27.6', false]]) {
+  for (const [engine, cleanup] of [['2.27.3', false], ['2.27.4', false], ['2.27.4', true], ['2.27.6', false], ['2.27.7', false]]) {
     const f = syntheticEngineFixture(engine, cleanup);
     const originals = canonical([f.current.report, f.current.server, f.baseline.report, f.baseline.server]);
     const bytes = [f.current, f.baseline].map(role => [digest(role.zip), digest(role.serverBytes)]);
@@ -4399,7 +4399,7 @@ test('SYNTHETIC legacy and successor pairs retain complete coverage and original
 });
 
 test('SYNTHETIC unlisted future and malformed engine versions cannot qualify either source role', async () => {
-  for (const engine of ['2.27.2', '2.27.5', '2.27.7', '2.28.0', '3.0.0', '2.27.4.0', 'v2.27.4', '2.27.4\n', '', null, 2.274]) {
+  for (const engine of ['2.27.2', '2.27.5', '2.27.8', '2.28.0', '3.0.0', '2.27.4.0', 'v2.27.4', '2.27.4\n', '', null, 2.274]) {
     const f = syntheticEngineFixture(engine);
     for (const role of [f.current, f.baseline]) assert.throws(() => validateNativeRole(role, role.sourceSha), /Source proof/);
     await assert.rejects(publicOutcome(f), /Source proof/);
@@ -4430,8 +4430,8 @@ const pythonFile = 'scripts/benchmarks/cortex-integrated/runner/source_packing.p
 const pythonBytes = readFileSync(new URL('../' + pythonFile, import.meta.url));
 const pythonNoteId = 'cli/expected-extracted-files/python';
 const notesFor = role => role.report.runs[0].invocations[0].toolExecutionNotifications;
-function pythonFixture() {
-  const f = syntheticEngineFixture('2.27.6');
+function pythonFixture(engine = '2.27.6') {
+  const f = syntheticEngineFixture(engine);
   for (const role of [f.current, f.baseline]) {
     const run = role.report.runs[0], location = { uri: pythonFile, uriBaseId: '%SRCROOT%', index: run.artifacts.length };
     const index = run.tool.driver.notifications.length;
@@ -4447,8 +4447,8 @@ function pythonFixture() {
   return f;
 }
 
-test('SYNTHETIC 2.27.6 verifies the separately reviewed bytes at both commits without JS coverage credit', async () => {
-  const f = pythonFixture(), result = await publicOutcome(f);
+for (const engine of ['2.27.6', '2.27.7']) test(`SYNTHETIC ${engine} verifies the separately reviewed bytes at both commits without JS coverage credit`, async () => {
+  const f = pythonFixture(engine), result = await publicOutcome(f);
   assert.equal(result.ready, true);
   assert.deepEqual(result.qualification.findings.separatePython, { path: pythonFile, sha256: digest(pythonBytes) });
   assert.deepEqual(f.requests.filter(r => r.path.includes('/contents/' + pythonFile)).map(r => r.path.split('?ref=')[1]).sort(), [sha, prior].sort());
@@ -4459,8 +4459,10 @@ test('SYNTHETIC 2.27.6 verifies the separately reviewed bytes at both commits wi
   }
 });
 
-test('SYNTHETIC 2.27.6 fails closed on other sources, lost extraction, engine drift and new findings', async () => {
+for (const engine of ['2.27.6', '2.27.7']) test(`SYNTHETIC ${engine} fails closed on other sources, lost extraction, engine drift and new findings`, async () => {
   const changes = [
+    role => { notesFor(role).find(n => n.descriptor.id === 'codeql-action/overlay-disabled').properties.attributes.reason =
+      engine === '2.27.7' ? 'overall-feature-not-enabled' : 'non-default-queries'; },
     role => { role.pythonBytes = Buffer.concat([Buffer.from([239, 187, 191]), pythonBytes]); },
     role => { notesFor(role).at(-1).locations[0].physicalLocation.artifactLocation.uri = 'src/other.py'; },
     role => { notesFor(role).at(-1).locations[0].physicalLocation.artifactLocation.uri = pythonFile.replace('source', '%73ource'); },
@@ -4479,17 +4481,17 @@ test('SYNTHETIC 2.27.6 fails closed on other sources, lost extraction, engine dr
     role => { role.server.runs[0].results[0].message.text = 'modified'; },
   ];
   for (const name of ['current', 'baseline']) for (const change of changes) {
-    const f = pythonFixture(), role = f[name];
+    const f = pythonFixture(engine), role = f[name];
     change(role); sealRole(role);
     await assert.rejects(publicOutcome(f), /Source proof/, name + ' ' + change);
   }
-  for (const engine of ['2.27.3', '2.27.4']) for (const name of ['current', 'baseline']) {
-    const f = syntheticEngineFixture('2.27.6');
-    f[name] = syntheticEngineFixture(engine)[name];
+  for (const other of ['2.27.3', '2.27.4', engine === '2.27.7' ? '2.27.6' : '2.27.7']) for (const name of ['current', 'baseline']) {
+    const f = syntheticEngineFixture(engine);
+    f[name] = syntheticEngineFixture(other)[name];
     await assert.rejects(publicOutcome(f), /tool\/catalog changed/);
   }
   for (const file of [{ filename: pythonFile, status: 'modified' }, { filename: 'other.py', previous_filename: pythonFile, status: 'renamed' }]) {
-    const f = pythonFixture(); f.comparison.files.push(file);
+    const f = pythonFixture(engine); f.comparison.files.push(file);
     await assert.rejects(publicOutcome(f), /Python source changed/);
   }
 });

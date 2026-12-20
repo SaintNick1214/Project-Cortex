@@ -5,7 +5,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 // This policy is deliberately specific to the approved public repository. It does
 // not infer vendor authority, scan freshness or an administrative merge audit.
-export const sourcePolicy = Object.freeze({ repository: 'SaintNick1214/Project-Cortex', repositoryId: 1082186834, snykUser: 63267399, snykContext: 'security/snyk (nicholasgeil)', category: '/language:javascript-typescript', environment: '{"language":"javascript-typescript"}', analysisKey: '.github/workflows/security.yml:codeql-analysis', engine: '2.27.3', engines: Object.freeze(['2.27.3', '2.27.4', '2.27.6']) });
+export const sourcePolicy = Object.freeze({ repository: 'SaintNick1214/Project-Cortex', repositoryId: 1082186834, snykUser: 63267399, snykContext: 'security/snyk (nicholasgeil)', category: '/language:javascript-typescript', environment: '{"language":"javascript-typescript"}', analysisKey: '.github/workflows/security.yml:codeql-analysis', engine: '2.27.3', engines: Object.freeze(['2.27.3', '2.27.4', '2.27.6', '2.27.7']) });
 export const proofLimits = Object.freeze({ requestMs: 10_000, deadlineMs: 290_000, pages: 10, metadata: 1_500_000, zip: 1_000_000, native: 3_000_000, server: 1_500_000, log: 8_000_000 });
 const demand = (condition, message) => { if (!condition) throw new Error(`Source proof: ${message}`); };
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -5246,7 +5246,7 @@ function nativeInvocation(run, jobWindow) {
   if (Object.hasOwn(invocation, 'startTimeUtc') && Object.hasOwn(invocation, 'endTimeUtc')) demand(Date.parse(invocation.startTimeUtc) <= Date.parse(invocation.endTimeUtc), 'native invocation reversed process interval');
   return invocation;
 }
-// The 2.27.6 JS job also lists this Python source in language discovery.
+// The 2.27.6 and 2.27.7 JS jobs also list this Python source in language discovery.
 // Its bytes were scanned separately with CodeQL Python security-extended
 // (2.27.4, 2026-12-12). It supplies no JS extraction or coverage credit.
 const reviewedPython = Object.freeze({
@@ -5257,6 +5257,8 @@ const pythonDiagnostic = 'cli/expected-extracted-files/python';
 
 export function nativeCoverage(report, log, { jobWindow, pythonSourceSha256 } = {}) {
   const run = runShape(report), invocation = nativeInvocation(run, jobWindow);
+  const engine = run.tool.driver.semanticVersion;
+  const exactDiagnostics = engine === '2.27.6' || engine === '2.27.7';
   demand(object(run.properties?.codeqlConfigSummary) && run.properties.codeqlConfigSummary.disableDefaultQueries === false && canonical(run.properties.codeqlConfigSummary.queries) === canonical([{ type: 'builtinSuite', uses: 'security-extended' }]), 'native query/config proof required');
   demand(typeof run.properties.jobRunUuid === 'string' && /^[a-f0-9-]{36}$/.test(run.properties.jobRunUuid), 'native UUID required');
   demand(Array.isArray(run.artifacts) && run.artifacts.length > 0, 'native artifact inventory required');
@@ -5267,11 +5269,12 @@ export function nativeCoverage(report, log, { jobWindow, pythonSourceSha256 } = 
     const ref = notification.descriptor, component = ref?.toolComponent === undefined ? run.tool.driver : run.tool.extensions[ref.toolComponent.index];
     demand(object(ref) && Number.isInteger(ref.index) && component?.notifications?.[ref.index]?.id === ref.id && notification.level === 'none', 'unknown/error/invalid native notification');
     if (ref.id === 'codeql-action/overlay-disabled') {
-      if (run.tool.driver.semanticVersion === '2.27.6') {
+      if (exactDiagnostics) {
+        const reason = engine === '2.27.7' ? 'non-default-queries' : 'overall-feature-not-enabled';
         demand(component === run.tool.driver && time(notification.timeUtc) && (!jobWindow || within(jobWindow, Date.parse(notification.timeUtc))) && canonical(notification) === canonical({
           descriptor: { id: 'codeql-action/overlay-disabled', index: ref.index }, message: { text: '' }, level: 'none', timeUtc: notification.timeUtc,
-          properties: { attributes: { reason: 'overall-feature-not-enabled' }, visibility: { statusPage: false, telemetry: true } },
-        }), 'unexpected overlay diagnostic for 2.27.6');
+          properties: { attributes: { reason }, visibility: { statusPage: false, telemetry: true } },
+        }), `unexpected overlay diagnostic for ${engine}`);
       } else demand(!notification.locations && notification.properties?.attributes?.reason === 'non-default-queries', 'unknown overlay diagnostic');
       overlay++;
       continue;
@@ -5295,7 +5298,7 @@ export function nativeCoverage(report, log, { jobWindow, pythonSourceSha256 } = 
     demand(Number.isInteger(location?.index) && location.uriBaseId === '%SRCROOT%' && artifact?.uri === location.uri && artifact.uriBaseId === '%SRCROOT%' && artifact.index === location.index, 'native artifact URI/index/base mismatch');
     const path = sourcePath(location.uri);
     if (ref.id === pythonDiagnostic) {
-      demand(run.tool.driver.semanticVersion === '2.27.6' && !separatePython && component === run.tool.driver &&
+      demand(exactDiagnostics && !separatePython && component === run.tool.driver &&
         pythonSourceSha256 === reviewedPython.sha256 && path === reviewedPython.path, 'unreviewed or duplicate Python discovery');
       const expectedLocation = { uri: reviewedPython.path, uriBaseId: '%SRCROOT%', index: location.index };
       demand(canonical(run.artifacts[location.index]) === canonical({ location: expectedLocation }) && canonical(notification) === canonical({
