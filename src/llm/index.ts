@@ -8,6 +8,7 @@
 
 import type { LLMConfig } from "../index.js";
 import {
+  DEFAULT_OPENAI_MEMORY_MODEL,
   resolveFactExtractionModel,
   resolveConflictResolutionModel,
 } from "../config.js";
@@ -80,6 +81,25 @@ export interface LLMClient {
   }): Promise<string>;
 }
 
+/** Luna defaults to medium reasoning. Keep this existing short-form JSON/text
+ * route non-reasoning and omit legacy sampling options for compatibility. */
+function openAIOutputOptions(
+  model: string,
+  config: LLMConfig,
+  defaultMaxTokens: number,
+) {
+  const maxTokens = config.maxTokens ?? defaultMaxTokens;
+  if (model === DEFAULT_OPENAI_MEMORY_MODEL ||
+      /^gpt-6-luna-\d{4}-\d{2}-\d{2}$/.test(model)) {
+    return {
+      reasoning_effort: "none" as const,
+      max_completion_tokens: maxTokens,
+    };
+  }
+
+  return { temperature: config.temperature ?? 0.1, max_tokens: maxTokens };
+}
+
 /**
  * OpenAI LLM Client implementation
  */
@@ -138,8 +158,7 @@ class OpenAIClient implements LLMClient {
         response = await client.chat.completions.create({
           model,
           messages,
-          temperature: this.config.temperature ?? 0.1,
-          max_tokens: this.config.maxTokens ?? 1000,
+          ...openAIOutputOptions(model, this.config, 1000),
           response_format: { type: "json_object" },
         });
       }
@@ -224,8 +243,7 @@ class OpenAIClient implements LLMClient {
       const requestOptions: Record<string, unknown> = {
         model,
         messages,
-        temperature: this.config.temperature ?? 0.1,
-        max_tokens: this.config.maxTokens ?? 2000,
+        ...openAIOutputOptions(model, this.config, 2000),
       };
 
       if (options.responseFormat === "json") {

@@ -143,6 +143,54 @@ describe("LLM Fact Extraction", () => {
       expect(facts![0].fact).toBe("User prefers TypeScript");
       expect(facts![0].factType).toBe("preference");
       expect(facts![0].confidence).toBe(0.95);
+      const [request] = mockOpenAICreate.mock.calls[0]!;
+      expect(request).toMatchObject({
+        model: "gpt-6-luna",
+        reasoning_effort: "none",
+        max_completion_tokens: 1000,
+        response_format: { type: "json_object" },
+      });
+      expect(request).not.toHaveProperty("max_tokens");
+      expect(request).not.toHaveProperty("temperature");
+    });
+
+    it("uses Luna options for JSON conflict resolution", async () => {
+      mockOpenAICreate.mockResolvedValueOnce({
+        choices: [{ message: { content: '{"action":"keep"}' } }],
+      });
+      const client = createLLMClient({
+        provider: "openai", apiKey: "test-key", temperature: 0, maxTokens: 75,
+      });
+      await expect(client!.complete!({
+        system: "Return JSON.", prompt: "Resolve this conflict.", responseFormat: "json",
+      })).resolves.toBe('{"action":"keep"}');
+      const [request] = mockOpenAICreate.mock.calls[0]!;
+      expect(request).toMatchObject({
+        model: "gpt-6-luna",
+        reasoning_effort: "none",
+        max_completion_tokens: 75,
+        response_format: { type: "json_object" },
+      });
+      expect(request).not.toHaveProperty("max_tokens");
+      expect(request).not.toHaveProperty("temperature");
+    });
+
+    it("keeps legacy request options for a per-call override", async () => {
+      mockOpenAICreate.mockResolvedValueOnce({
+        choices: [{ message: { content: "keep" } }],
+      });
+      const client = createLLMClient({ provider: "openai", apiKey: "test-key" });
+      await expect(client!.complete!({
+        system: "Resolve the conflict.", prompt: "Choose one.",
+        model: "gpt-4o-mini", responseFormat: "text",
+      })).resolves.toBe("keep");
+      const [request] = mockOpenAICreate.mock.calls[0]!;
+      expect(request).toMatchObject({
+        model: "gpt-4o-mini", temperature: 0.1, max_tokens: 2000,
+      });
+      expect(request).not.toHaveProperty("reasoning_effort");
+      expect(request).not.toHaveProperty("max_completion_tokens");
+      expect(request).not.toHaveProperty("response_format");
     });
 
     it("handles empty facts array", async () => {
@@ -348,7 +396,7 @@ describe("LLM Fact Extraction", () => {
       );
     });
 
-    it("uses custom temperature and maxTokens", async () => {
+    it("uses custom temperature and maxTokens for an explicit legacy model", async () => {
       const mockResponse = {
         choices: [{ message: { content: JSON.stringify({ facts: [] }) } }],
       };
@@ -358,6 +406,7 @@ describe("LLM Fact Extraction", () => {
       const client = createLLMClient({
         provider: "openai",
         apiKey: "test-key",
+        model: "gpt-4o-mini",
         temperature: 0.5,
         maxTokens: 500,
       });

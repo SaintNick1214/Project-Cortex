@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.51.1
+
+- Direct OpenAI fact extraction and belief revision now default to `gpt-6-luna`.
+  Explicit model settings still take precedence. Luna uses reasoning effort
+  `none` and honors `maxTokens` as a completion limit.
+- Catalog 3.0.1 includes Vercel AI quickstart 1.7.1. Its server-side
+  `createMemoryAgent` and `chat` helpers use Luna. The canonical chat UI
+  still uses the authenticated remote runtime and its separately qualified
+  model policy. Package upgrades leave deployed policies unchanged.
+- Gateway policy revision 22 renews the existing models and limits through
+  December 27, 2026 at 00:00 UTC (exclusive). Managed CI checks the
+  qualification window before deploying its disposable backends.
+
 ## 0.51.0
 
 The TypeScript SDK, CLI and Vercel AI provider target 0.51.0.

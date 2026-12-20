@@ -45,7 +45,7 @@ export async function createMemoryAgent(request: Request) {
     );
     const openai = createOpenAI({ apiKey: process.env.OPENAI_API_KEY });
     const provider = new CortexMemoryProvider(
-      openai("gpt-4o-mini"),
+      openai("gpt-6-luna"),
       {
         convexUrl: privateConfiguration().convexUrl,
         userId: account.accountId,
@@ -72,6 +72,7 @@ export async function createMemoryAgent(request: Request) {
       model: provider,
       instructions:
         "Use the verified user's current conversation and recalled context accurately.",
+      providerOptions: { openai: { reasoningEffort: "none" } },
       stopWhen: stepCountIs(5),
     });
     return {

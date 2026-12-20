@@ -7,6 +7,7 @@ import { OBSERVED_GATEWAY_POLICY_MANIFEST_V14, OBSERVED_GATEWAY_POLICY_MANIFEST_
 import { RELEASE_GATEWAY_POLICY_MANIFEST_V19 } from "./runtimeGatewayReleaseQualifications";
 import { RELEASE_GATEWAY_POLICY_MANIFEST_V20 } from "./runtimeGatewayReleaseQualificationsV20";
 import { RELEASE_GATEWAY_POLICY_MANIFEST_V21 } from "./runtimeGatewayReleaseQualificationsV21";
+import { RELEASE_GATEWAY_POLICY_MANIFEST_V22 } from "./runtimeGatewayReleaseQualificationsV22";
 
 export interface QualifiedDispatchEvidence {
   readonly receiptId: string;
@@ -59,7 +60,7 @@ export interface DeploymentPolicyManifest {
 }
 /** Compiled actual-service candidate; its evidence binding is reviewed with the
  * complete product batch before acceptance. No caller/environment registration. */
-const manifests: readonly DeploymentPolicyManifest[] = Object.freeze([TEXT_GATEWAY_POLICY_MANIFEST_V3, AGENT_GATEWAY_POLICY_MANIFEST_V5, DEFAULT_GATEWAY_POLICY_MANIFEST, OBSERVED_GATEWAY_POLICY_MANIFEST_V14, OBSERVED_GATEWAY_POLICY_MANIFEST_V15, OBSERVED_GATEWAY_POLICY_MANIFEST_V16, OBSERVED_GATEWAY_POLICY_MANIFEST_V17, OBSERVED_GATEWAY_POLICY_MANIFEST_V18, RELEASE_GATEWAY_POLICY_MANIFEST_V19, RELEASE_GATEWAY_POLICY_MANIFEST_V20, RELEASE_GATEWAY_POLICY_MANIFEST_V21]);
+const manifests: readonly DeploymentPolicyManifest[] = Object.freeze([TEXT_GATEWAY_POLICY_MANIFEST_V3, AGENT_GATEWAY_POLICY_MANIFEST_V5, DEFAULT_GATEWAY_POLICY_MANIFEST, OBSERVED_GATEWAY_POLICY_MANIFEST_V14, OBSERVED_GATEWAY_POLICY_MANIFEST_V15, OBSERVED_GATEWAY_POLICY_MANIFEST_V16, OBSERVED_GATEWAY_POLICY_MANIFEST_V17, OBSERVED_GATEWAY_POLICY_MANIFEST_V18, RELEASE_GATEWAY_POLICY_MANIFEST_V19, RELEASE_GATEWAY_POLICY_MANIFEST_V20, RELEASE_GATEWAY_POLICY_MANIFEST_V21, RELEASE_GATEWAY_POLICY_MANIFEST_V22]);
 export function lookupDeploymentManifest(manifestId: string, revision: number): DeploymentPolicyManifest | undefined {
   const selected = manifests.filter((entry) => entry.manifestId === manifestId && entry.revision === revision);
   return selected.length === 1 ? selected[0] : undefined;

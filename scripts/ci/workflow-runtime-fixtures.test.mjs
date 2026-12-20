@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import yaml from "js-yaml";
-import { RELEASE_GATEWAY_POLICY_MANIFEST_V21 } from "../../convex-dev/runtimeGatewayReleaseQualificationsV21.ts";
+import { verifyGatewayPolicy } from "./verify-gateway-policy.mjs";
+import { RELEASE_GATEWAY_POLICY_MANIFEST_V22 } from "../../convex-dev/runtimeGatewayReleaseQualificationsV22.ts";
 import cliJestConfig from "../../packages/cortex-cli/jest.config.js";
 
 const source = readFileSync(new URL("../../.github/workflows/pr-checks.yml", import.meta.url), "utf8");
@@ -12,9 +13,11 @@ const workflow = yaml.load(source), managed = yaml.load(managedSource), jobs = {
 test("workflow parses and guards both disposable targets before auth writes or service effects", () => {
   const steps = jobs["setup-and-purge"].steps;
   const guard = steps.findIndex(step => step.run === "node scripts/ci/verify-disposable-targets.mjs");
+  const evidence = steps.findIndex(step => step.run === "node scripts/ci/verify-gateway-policy.mjs");
   assert.ok(guard >= 0);
+  assert.ok(evidence > guard);
   for (const step of steps.filter(step => /auth-config|convex deploy|runtime-fixtures.mjs provision/.test(step.run ?? ""))) {
-    assert.ok(steps.indexOf(step) > guard);
+    assert.ok(steps.indexOf(step) > evidence);
   }
   assert.equal((source + managedSource).includes("secrets.CONVEX_URL"), false);
   assert.equal((source + managedSource).includes("secrets.CONVEX_DEPLOY_KEY"), false);
@@ -26,11 +29,23 @@ test("workflow parses and guards both disposable targets before auth writes or s
   }
 });
 
+test("the managed preflight rejects unregistered, future and expired Gateway evidence before deployment", () => {
+  const manifest = RELEASE_GATEWAY_POLICY_MANIFEST_V22;
+  const env = { CORTEX_CI_MODEL_MANIFEST_ID: manifest.manifestId, CORTEX_CI_MODEL_MANIFEST_REVISION: String(manifest.revision) };
+  const first = Math.max(...manifest.dispatchEvidence.map(proof => proof.checkedAt));
+  const cutoff = Math.min(...manifest.dispatchEvidence.map(proof => proof.expiresAt));
+  assert.throws(() => verifyGatewayPolicy({ ...env, CORTEX_CI_MODEL_MANIFEST_ID: "unknown" }, first), /REVIEWED_MANIFEST_REQUIRED/);
+  assert.throws(() => verifyGatewayPolicy(env, first - 1), /EVIDENCE_INVALID/);
+  verifyGatewayPolicy(env, first);
+  verifyGatewayPolicy(env, cutoff - 1);
+  assert.throws(() => verifyGatewayPolicy(env, cutoff), /EVIDENCE_EXPIRED/);
+});
+
 test("disposable CI selects the reviewed revision while the operator selects the manifest ID", () => {
   const setup = jobs["setup-and-purge"].env;
   assert.equal(setup.CORTEX_CI_MODEL_MANIFEST_ID, "${{ vars.CORTEX_CI_MODEL_MANIFEST_ID }}");
-  assert.equal(setup.CORTEX_CI_MODEL_MANIFEST_REVISION, String(RELEASE_GATEWAY_POLICY_MANIFEST_V21.revision));
-  assert.equal(RELEASE_GATEWAY_POLICY_MANIFEST_V21.classification, "reviewed-actual");
+  assert.equal(setup.CORTEX_CI_MODEL_MANIFEST_REVISION, String(RELEASE_GATEWAY_POLICY_MANIFEST_V22.revision));
+  assert.equal(RELEASE_GATEWAY_POLICY_MANIFEST_V22.classification, "reviewed-actual");
 });
 
 test("consumer jobs issue scoped JWTs without operator keys and preserve honest complete discovery", () => {

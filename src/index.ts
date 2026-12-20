@@ -148,7 +148,7 @@ export interface LLMConfig {
 
   /**
    * Model to use for fact extraction.
-   * Default: 'gpt-4o-mini' for OpenAI, 'claude-3-haiku-20240307' for Anthropic
+   * Default: 'gpt-6-luna' for OpenAI, 'claude-3-haiku-20240307' for Anthropic
    */
   model?: string;
 
@@ -264,7 +264,7 @@ export interface CortexConfig {
    * llm: {
    *   provider: 'openai',
    *   apiKey: process.env.OPENAI_API_KEY,
-   *   model: 'gpt-4o-mini',
+   *   model: 'gpt-6-luna',
    * }
    * ```
    */

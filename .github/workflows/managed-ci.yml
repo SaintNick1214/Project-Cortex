@@ -62,7 +62,7 @@ jobs:
       CONVEX_DEPLOY_KEY_CLI: '${{ secrets.CORTEX_CI_CONVEX_DEPLOY_KEY_CLI }}'
       CORTEX_CI_MODEL_MANIFEST_ID: '${{ vars.CORTEX_CI_MODEL_MANIFEST_ID }}'
       # Pin the reviewed disposable CI revision in the same commit as its compiled proofs.
-      CORTEX_CI_MODEL_MANIFEST_REVISION: '21'
+      CORTEX_CI_MODEL_MANIFEST_REVISION: '22'
     name: Deploy & Provision Scoped Runtime Fixtures
     runs-on: ubuntu-latest
     if: |
@@ -100,6 +100,8 @@ jobs:
         run: node scripts/ci-managed.mjs freshness
       - name: Require explicitly approved disposable CI targets
         run: node scripts/ci/verify-disposable-targets.mjs
+      - name: Check compiled Gateway evidence before deploying either target
+        run: node scripts/ci/verify-gateway-policy.mjs
       - name: Write public CI JWT verification config (preserve existing host auth)
         run: node scripts/ci/runtime-fixtures.mjs auth-config
       - name: Deploy SDK Convex backend to guarded CI target

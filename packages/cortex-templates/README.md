@@ -5,7 +5,7 @@ payload versions are independent of CLI/SDK releases. Consumers read `catalog.js
 and `payloads/<template-id>/<template-version>/`; no application, SDK, provider,
 framework, graph or CLI dependency executes when reading this package.
 
-Catalog 3.0.0 ships Basic, Chat SDK and Vercel AI quickstart 1.7.0.
+Catalog 3.0.1 ships Basic and Chat SDK 1.7.0 and Vercel AI quickstart 1.7.1.
 These applications require SDK ^0.51.0 and, where used, provider ^0.51.0.
 The previous CLI selects the highest application version before checking
 compatibility. The new catalog major keeps CLI 0.50
@@ -22,7 +22,7 @@ also accepts an explicit JSON configuration and a new output directory:
 node scripts/assemble.mjs /absolute/release-inputs.json /absolute/new-output
 ```
 
-Configuration is `{ "catalogVersion": "3.0.0", "templates": [...] }`. Each selection
+Configuration is `{ "catalogVersion": "3.0.1", "templates": [...] }`. Each selection
 declares `id` (`basic`, `vercel-ai-quickstart` or `chat-sdk`), `version`, absolute
 `source`, portable `provenance`, `manager` (`npm` or `pnpm`), `envNames`, optional
 `envExamples`, and boolean `backend`/`graph`. The manifest version must match the
@@ -47,7 +47,7 @@ before creating the output; existing output directories are refused.
 Canonical Basic/Vercel/Chat assembly follows the accepted Task13 source handoff.
 The emitted directory includes a lifecycle-free package manifest and can be packed
 independently with ordinary `npm pack`. CLI builds do not invoke either assembler.
-Version `1.7.0` applications compose the SDK's complete versioned runtime backend
+Version `1.7.x` applications compose the SDK's complete versioned runtime backend
 with their private app schema and registrations. Retained `1.2.0` payloads use the
 separate reviewed legacy composer; a changed SDK closure must pass that composer's
 existing source checks before legacy integration can proceed.

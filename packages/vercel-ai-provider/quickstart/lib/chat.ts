@@ -188,7 +188,7 @@ export async function chat(
                   }),
               };
               provider = new CortexMemoryProvider(
-                openai("gpt-4o-mini"),
+                openai("gpt-6-luna"),
                 {
                   convexUrl: privateConfiguration().convexUrl,
                   memorySpaceId: space,
@@ -238,6 +238,7 @@ export async function chat(
               assertSupportedProvider(provider);
               const result = streamText({
                 model: provider,
+                providerOptions: { openai: { reasoningEffort: "none" } },
                 messages: modelMessages,
                 system:
                   "You are a helpful assistant. Use the user's current conversation and recalled personal context accurately.",

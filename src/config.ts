@@ -12,21 +12,17 @@ import type { RecallLimits } from "./types";
 // LLM Model Configuration
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-/**
- * Default models by usage area.
- *
- * Based on benchmarks from https://docs.cortexmemory.dev/core-features/fact-extraction:
- * - gpt-4o-2024-11-20: Best balance (13 facts, 11.6s latency)
- * - gpt-4o-mini: Budget option (11 facts, 16s latency)
- * - gpt-5-mini: Best quality but 5x latency cost
- */
+/** Default for direct OpenAI fact extraction and conflict resolution. */
+export const DEFAULT_OPENAI_MEMORY_MODEL = "gpt-6-luna";
+
+/** Provider-specific defaults. Runtime and programmatic overrides still win. */
 export const MODEL_DEFAULTS = {
   factExtraction: {
-    openai: "gpt-4o-2024-11-20",
+    openai: DEFAULT_OPENAI_MEMORY_MODEL,
     anthropic: "claude-3-haiku-20240307",
   },
   conflictResolution: {
-    openai: "gpt-4o-2024-11-20",
+    openai: DEFAULT_OPENAI_MEMORY_MODEL,
     anthropic: "claude-3-haiku-20240307",
   },
   embedding: "text-embedding-3-small",
