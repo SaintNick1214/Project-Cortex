@@ -9,6 +9,9 @@
   `createMemoryAgent` and `chat` helpers use Luna. The canonical chat UI
   still uses the authenticated remote runtime and its separately qualified
   model policy. Package upgrades leave deployed policies unchanged.
+- Gateway policy revision 22 renews the existing models and limits through
+  December 27, 2026 at 00:00 UTC (exclusive). Managed CI checks the
+  qualification window before deploying its disposable backends.
 
 ## 0.51.0
 

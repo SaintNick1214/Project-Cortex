@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import yaml from "js-yaml";
 import { verifyGatewayPolicy } from "./verify-gateway-policy.mjs";
-import { RELEASE_GATEWAY_POLICY_MANIFEST_V21 } from "../../convex-dev/runtimeGatewayReleaseQualificationsV21.ts";
+import { RELEASE_GATEWAY_POLICY_MANIFEST_V22 } from "../../convex-dev/runtimeGatewayReleaseQualificationsV22.ts";
 import cliJestConfig from "../../packages/cortex-cli/jest.config.js";
 
 const source = readFileSync(new URL("../../.github/workflows/pr-checks.yml", import.meta.url), "utf8");
@@ -30,7 +30,7 @@ test("workflow parses and guards both disposable targets before auth writes or s
 });
 
 test("the managed preflight rejects unregistered, future and expired Gateway evidence before deployment", () => {
-  const manifest = RELEASE_GATEWAY_POLICY_MANIFEST_V21;
+  const manifest = RELEASE_GATEWAY_POLICY_MANIFEST_V22;
   const env = { CORTEX_CI_MODEL_MANIFEST_ID: manifest.manifestId, CORTEX_CI_MODEL_MANIFEST_REVISION: String(manifest.revision) };
   const first = Math.max(...manifest.dispatchEvidence.map(proof => proof.checkedAt));
   const cutoff = Math.min(...manifest.dispatchEvidence.map(proof => proof.expiresAt));
@@ -44,8 +44,8 @@ test("the managed preflight rejects unregistered, future and expired Gateway evi
 test("disposable CI selects the reviewed revision while the operator selects the manifest ID", () => {
   const setup = jobs["setup-and-purge"].env;
   assert.equal(setup.CORTEX_CI_MODEL_MANIFEST_ID, "${{ vars.CORTEX_CI_MODEL_MANIFEST_ID }}");
-  assert.equal(setup.CORTEX_CI_MODEL_MANIFEST_REVISION, String(RELEASE_GATEWAY_POLICY_MANIFEST_V21.revision));
-  assert.equal(RELEASE_GATEWAY_POLICY_MANIFEST_V21.classification, "reviewed-actual");
+  assert.equal(setup.CORTEX_CI_MODEL_MANIFEST_REVISION, String(RELEASE_GATEWAY_POLICY_MANIFEST_V22.revision));
+  assert.equal(RELEASE_GATEWAY_POLICY_MANIFEST_V22.classification, "reviewed-actual");
 });
 
 test("consumer jobs issue scoped JWTs without operator keys and preserve honest complete discovery", () => {

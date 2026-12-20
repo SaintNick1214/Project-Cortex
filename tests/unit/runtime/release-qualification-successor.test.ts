@@ -14,6 +14,7 @@ import * as ledger from "../../../convex-dev/runtimeModelPolicy";
 import { memoryFixture, registeredHandler } from "../runtimeMemory/fixture";
 import { RELEASE_GATEWAY_POLICY_MANIFEST_V20 as renewed, RELEASE_GATEWAY_POLICY_V20_OBSERVATIONS as renewal } from "../../../convex-dev/runtimeGatewayReleaseQualificationsV20";
 import { RELEASE_GATEWAY_POLICY_MANIFEST_V21 as v21, RELEASE_GATEWAY_POLICY_V21_OBSERVATIONS as observations } from "../../../convex-dev/runtimeGatewayReleaseQualificationsV21";
+import { RELEASE_GATEWAY_POLICY_MANIFEST_V22 as v22, RELEASE_GATEWAY_POLICY_V22_OBSERVATIONS as fresh } from "../../../convex-dev/runtimeGatewayReleaseQualificationsV22";
 import { semanticHash } from "../../../src/domain/profile";
 import { FACTS_JSON_SCHEMA } from "../../../src/domain/extraction";
 import type { SourceContent } from "../../../src/domain/contracts";
@@ -45,7 +46,7 @@ describe("actual release qualification successor19", () => {
   it("registers the exact same-lineage object while retaining all eight historical roots and dates", () => {
     expect(manifest.manifestId).toBe("cortex-gateway-agent-defaults-2026-10-08"); expect(manifest.revision).toBe(19);
     expect(lookupDeploymentManifest(manifest.manifestId, 19)).toBe(current); expect(isTrustedDeploymentManifest(current)).toBe(true);
-    expect(isTrustedDeploymentManifest({ ...current })).toBe(false); expect(lookupDeploymentManifest(manifest.manifestId, 22)).toBeUndefined();
+    expect(isTrustedDeploymentManifest({ ...current })).toBe(false); expect(lookupDeploymentManifest(manifest.manifestId, 23)).toBeUndefined();
     expect(historical.map(root => ({ revision: root.revision, sha256: createHash("sha256").update(JSON.stringify(root)).digest("hex") })))
       .toEqual(observed.historicalRoots.map(root => ({ revision: root.revision, sha256: root.sha256 })));
     for (const root of historical) expect(lookupDeploymentManifest(root.manifestId, root.revision)).toBe(root);
@@ -160,7 +161,7 @@ describe("actual release qualification renewal20", () => {
   it("registers only the exact new object and keeps every original root and V19 object unchanged", () => {
     expect(lookupDeploymentManifest(manifest.manifestId, 19)).toBe(current);
     expect(lookupDeploymentManifest(manifest.manifestId, 20)).toBe(renewed);
-    expect(lookupDeploymentManifest(manifest.manifestId, 22)).toBeUndefined();
+    expect(lookupDeploymentManifest(manifest.manifestId, 23)).toBeUndefined();
     expect(isTrustedDeploymentManifest(renewed)).toBe(true); expect(isTrustedDeploymentManifest({ ...renewed })).toBe(false);
     const roots = [...historical, current];
     expect(roots.map(root => ({ manifestId: root.manifestId, revision: root.revision,
@@ -247,7 +248,7 @@ describe("actual release qualification renewal20", () => {
   });
 
   it("uses actual registered installation/resolution without attempts and refuses expired evidence before new money", async () => {
-    const f = await fixture(); await expect(f.install(22)).rejects.toThrow();
+    const f = await fixture(); await expect(f.install(23)).rejects.toThrow();
     expect(f.db.table("runtimeModelPolicies")).toEqual([]); expect(f.db.table("runtimeBudgetAccounts")).toEqual([]);
     await f.install(20); const budget = await f.bind("fresh-v20");
     const before = canonicalModelJson(f.db.table("runtimeBudgetAccounts"));
@@ -426,6 +427,94 @@ describe("reviewed Gateway revision 21", () => {
     jest.spyOn(Date, "now").mockReturnValue(observations.evidenceReview.reviewUntil);
     await expect(f.bind("expired-21")).rejects.toThrow("CAPABILITY_UNAVAILABLE");
     expect(canonicalModelJson(f.db.table("runtimeBudgetAccounts"))).toBe(before);
+    expect(f.db.table("runtimeModelAttempts")).toEqual([]);
+  });
+});
+
+describe("reviewed Gateway revision 22", () => {
+  const next: DeploymentPolicyManifest = v22;
+  const { groups, evidenceBinding, evidenceReview } = fresh;
+  const entries = groups.flatMap(g => g.entries.map(e => ({ ...e })));
+  const start = Math.max(...entries.map(e => e.completedAt)) + 1;
+  const cutoff = evidenceReview.reviewUntil;
+  beforeEach(() => { jest.spyOn(Date, "now").mockReturnValue(start); });
+
+  it("binds all nine native observations to one reviewed run and the original seven-day window", () => {
+    expect(digest(fresh.sourceArtifactBinding)).toBe(next.artifactRevision);
+    expect(digest(evidenceBinding)).toBe(next.evidenceHash);
+    expect(digest(evidenceReview)).toBe(next.acceptanceHash);
+    expect(evidenceReview).toMatchObject({ artifactRevision: next.artifactRevision, evidenceHash: next.evidenceHash,
+      observedMethods: 9, issuedAttempts: 9, unconfirmedAttempts: 0, possibleLiabilityUnits: 2800000, actualUsdSettlementClaim: false });
+    expect(evidenceBinding.batches).toHaveLength(1);
+    expect(entries.map(e => e.mode)).toEqual(["plain", "title", "small", "large", "toolsGenerate", "toolsStream", "jsonExtract", "v1", "image"]);
+    expect(new Set(entries.map(e => e.run))).toEqual(new Set([evidenceBinding.batches[0].run]));
+    expect(entries.every(e => e.checkedAt <= e.completedAt)).toBe(true);
+    expect(new Set(entries.map(e => e.observationHash)).size).toBe(9);
+    expect(cutoff).toBe((Math.floor(Math.min(...entries.map(e => e.checkedAt)) / 86400000) + 7) * 86400000);
+    expect(evidenceBinding.groups).toEqual(groups.map(group => group.evidenceHash));
+    expect(groups.map(g => g.documentHash)).toEqual(observations.groups.map(g => g.documentHash));
+    for (const group of groups) {
+      const { id, entries, checkedAt, expiresAt, documentHash, evidenceHash } = group;
+      expect(checkedAt).toBe(Math.min(...entries.map(e => e.checkedAt)));
+      expect(checkedAt).toBeGreaterThanOrEqual(observations.evidenceReview.reviewUntil);
+      expect(expiresAt).toBe(Math.min(checkedAt + 7 * 86400000, cutoff));
+      expect(documentHash).toBe(digest({ id, requests: entries.map(({ mode, requestHash }) => ({ mode, requestHash })) }));
+      expect(evidenceHash).toBe(digest({ id, artifactRevision: next.artifactRevision, prices: evidenceBinding.prices,
+        documentHash, entries, checkedAt, expiresAt }));
+    }
+  });
+
+  it("retains all sixteen descriptors, limits, native contracts and operation defaults", () => {
+    expect(next.qualifications).toHaveLength(16);
+    expect(next.dispatchEvidence).toHaveLength(16);
+    expect(new Set(next.qualifications.map(q => q.receiptId)).size).toBe(16);
+    const priceRevision = next.qualifications[0].priceRevision;
+    expect(priceRevision).not.toBe(release.qualifications[0].priceRevision);
+    expect(next.policies).toEqual(release.policies.map(p => ({ ...p, version: 22, policyId: p.policyId.replace(/-v21$/, "-v22"),
+      rules: { ...p.rules, pins: { ...p.rules.pins, priceRevision } } })));
+    for (const old of release.qualifications) {
+      const q = next.qualifications.find(q => q.modelId === old.modelId && q.boundRevision === old.boundRevision)!;
+      const previous = release.dispatchEvidence.find(p => p.receiptId === old.receiptId)!;
+      const proof = next.dispatchEvidence.find(p => p.receiptId === q.receiptId)!;
+      const group = groups.find(g => g.id === observations.groups.find(g => g.evidenceHash === previous.evidenceHash)!.id)!;
+      expect(q.receiptId).not.toBe(old.receiptId);
+      expect(q).toEqual({ ...old, priceRevision, receiptId: q.receiptId, costBound: { ...old.costBound, provenance: q.costBound.provenance } });
+      expect(q.costBound.provenance).toContain(group.evidenceHash);
+      expect(q.costBound.provenance).toContain(next.acceptanceHash);
+      expect(proof).toEqual({ ...previous, priceRevision, receiptId: q.receiptId, evidenceHash: group.evidenceHash,
+        checkedAt: group.checkedAt, expiresAt: group.expiresAt, resultBound: { ...previous.resultBound, proofHash: group.evidenceHash },
+        inputBound: { ...previous.inputBound, nativeTransformHash: next.artifactRevision, proofHash: group.evidenceHash } });
+    }
+    for (const key of MODEL_OPERATION_KEYS.filter(k => k !== "media.video.generate")) {
+      const before = select(key, release.policies, release.qualifications);
+      const after = select(key, next.policies, next.qualifications);
+      expect(after).toMatchObject({ modelId: before.modelId, nativeInterface: before.nativeInterface, limits: before.limits,
+        allowedOptions: before.allowedOptions, allowedTools: before.allowedTools, fallbackCandidates: [], pins: { boundRevision: before.pins.boundRevision } });
+    }
+    expect(() => select("media.video.generate", next.policies, next.qualifications)).toThrow("CAPABILITY_UNAVAILABLE");
+  });
+
+  it("restores both embedding profile lookups on upgrade and refuses rollback and expired requests before dispatch", async () => {
+    expect(lookupDeploymentManifest(next.manifestId, 22)).toBe(v22);
+    expect(isTrustedDeploymentManifest(v22)).toBe(true);
+    expect(isTrustedDeploymentManifest({ ...v22 })).toBe(false);
+    const f = await fixture();
+    const profile = (operationKey: "embedding.memory" | "embedding.query") =>
+      f.invoke("embeddingProfile", { reference: f.reference, operationKey });
+    await f.install(21);
+    await expect(profile("embedding.memory")).rejects.toThrow("CAPABILITY_UNAVAILABLE");
+    await f.install(22);
+    await f.install(22);
+    expect(f.db.table("runtimeModelQualifications").filter(row => row.version === 22)).toHaveLength(16);
+    await expect(f.install(21)).rejects.toThrow("IDEMPOTENCY_CONFLICT");
+    for (const operation of ["embedding.memory", "embedding.query"] as const) {
+      await expect(profile(operation)).resolves.toMatchObject({ modelId: "openai/text-embedding-3-small" });
+    }
+    jest.spyOn(Date, "now").mockReturnValue(cutoff - 1);
+    await expect(profile("embedding.memory")).resolves.toMatchObject({ modelId: "openai/text-embedding-3-small" });
+    jest.spyOn(Date, "now").mockReturnValue(cutoff);
+    await expect(profile("embedding.memory")).rejects.toThrow("CAPABILITY_UNAVAILABLE");
+    expect(f.db.table("runtimeBudgetAccounts")).toEqual([]);
     expect(f.db.table("runtimeModelAttempts")).toEqual([]);
   });
 });
