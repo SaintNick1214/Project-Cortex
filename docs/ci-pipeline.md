@@ -19,11 +19,11 @@ Marking a trusted PR ready runs the applicable service gate. Main pushes always
 select the full gate. `All Checks Passed` requires every selected job to succeed;
 missing, cancelled or unexpectedly skipped jobs fail it.
 
-Offline quality uses five native Jest shards of the complete controlled-unit
-file discovery, with serial execution inside each shard. Every shard must exit
-naturally within the existing 240-second process deadline: TERM, then KILL after
-five seconds. The existing 60-second per-test limit remains. Pipeline regressions
-verify that the five groups cover every discovered file exactly once.
+Offline quality splits all discovered unit tests across eight native Jest
+shards. Tests run serially within each shard. Each shard must exit naturally
+within 240 seconds. On timeout, CI sends TERM and then KILL after five seconds.
+The 60-second per-test limit remains. Pipeline tests verify that every discovered
+file runs in exactly one shard.
 
 Controlled unit checks use fake transports and Gateway peers, including current
 runtime, installation, policy and natural-close contracts. Both Gateway regression
