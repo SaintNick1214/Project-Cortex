@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { readRegularFileSync, UnsafeFileError } from "./safe-file.js";
+import { SDK_VERSION } from "./sdk-version.js";
 
 import {
   appContractHash, isRecognizedAppContractHash, canonicalDependencies, isCanonicalTemplate, backendEntryNames, assertCanonicalSdkTree,
@@ -11,7 +12,7 @@ import {
 } from "./template-backend.js";
 
 export const BACKEND_MANIFEST = ".cortex/backend.json";
-export const SDK_VERSION = "0.51.0";
+export { SDK_VERSION };
 // Reviewed current runtime admin helpers; registrations still require the strict grammar.
 const SDK_ADMIN_RUNTIME_SOURCE_HASH = "8b2eb63eaf6ff4fc41cdb64085840ad70f49bf377f394afd194f7ab08d450345";
 export interface BackendOwnership {

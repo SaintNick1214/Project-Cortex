@@ -1,5 +1,6 @@
 import { Command } from "commander";
 import type { CLIConfig } from "../types.js";
+import { SDK_VERSION } from "../utils/sdk-version.js";
 import {
   deploy,
   retired,
@@ -76,7 +77,7 @@ export function registerDeployCommands(
     program
       .command("update")
       .description(
-        "Plan/apply selected dependency versions (default pinned SDK 0.51.0 + Convex 1.51.2 pair)",
+        `Plan/apply selected dependency versions (default pinned SDK ${SDK_VERSION} + Convex 1.51.2 pair)`,
       ),
   ).action((options: ManagementOptions & Record<string, unknown>) =>
     updateAction(config, options),

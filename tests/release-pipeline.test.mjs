@@ -277,7 +277,7 @@ test('superseding main and newer tests invalidate a previously selected artifact
   assert.match(artifact.reasons.join('\n'), /immutable artifact/);
 });
 
-test('dry-plan writes a reviewable plan without modifying manifests or publishing', t => {
+test('dry-plan preserves manifests and release preparation pins the CLI to the planned SDK', t => {
   const fixture = mkdtempSync(resolve(tmpdir(), 'cortex-release-dry-'));
   t.after(() => rmSync(fixture, { recursive: true, force: true }));
   const bin = resolve(fixture, 'bin');
@@ -306,6 +306,16 @@ test('dry-plan writes a reviewable plan without modifying manifests or publishin
   writeFileSync(resolve(fixture, 'delivery-paths.json'), JSON.stringify({ sha: prior }));
   assert.notEqual(run(['--dry-run']).status, 0);
   assert.notEqual(run(['--waive-security']).status, 0);
+  const prepared = key => JSON.parse(readFileSync(resolve(fixture, releasePackages.find(pkg => pkg.key === key).folder, 'package.json')));
+  for (const sdk of [false, true]) {
+    for (const [folder, content] of originals) writeFileSync(resolve(fixture, folder, 'package.json'), content);
+    writeFileSync(resolve(fixture, 'delivery-paths.json'), JSON.stringify({ sha, cli: true, sdk }));
+    const release = run([]);
+    assert.equal(release.status, 0, release.stderr);
+    assert.equal(prepared('cli').version, '0.38.1');
+    assert.equal(prepared('cli').dependencies['@cortexmemory/sdk'], sdk ? '0.38.1' : '0.38.0');
+    assert.equal(prepared('provider').dependencies['@cortexmemory/sdk'], sdk ? '^0.38.1' : '^0.38.0');
+  }
 });
 
 test('publication outcomes retain accepted partial work and await effects before dependents', async () => {

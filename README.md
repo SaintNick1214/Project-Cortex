@@ -15,7 +15,7 @@ Package publication and updates to an existing Convex deployment are separate st
 
 ## Package and application versions
 
-The SDK, CLI and Vercel AI provider target **0.51.1**. The CLI uses
+The SDK and Vercel AI provider target **0.51.1**. CLI **0.51.2** uses
 `@cortexmemory/templates@3.0.1` for Basic and Chat SDK **1.7.0** and
 Vercel AI quickstart **1.7.1**. CLI 0.50 uses the 2.x catalog. CLI 0.39 uses 1.x.
 See the [archive integration guide](docs/external-evidence-integration.md) for attributed imports and replay.

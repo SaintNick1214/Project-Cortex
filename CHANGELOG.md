@@ -1,5 +1,11 @@
 # Changelog
 
+## CLI 0.51.2
+
+- Fixed backend setup in `cortex templates init`, `install` and `update`.
+  The CLI now uses the exact SDK version selected during publication.
+  CLI 0.51.2 pairs with SDK 0.51.1 and templates 3.0.1.
+
 ## 0.51.1
 
 - Direct OpenAI fact extraction and belief revision now default to `gpt-6-luna`.
