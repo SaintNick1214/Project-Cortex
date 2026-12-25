@@ -215,6 +215,16 @@ test('eight bounded offline shards retain every discovered unit exactly once wit
   const job = workflow.jobs['code-quality'];
   assert.deepEqual(job.strategy.matrix.shard, [1, 2, 3, 4, 5, 6, 7, 8]);
   assert.equal(job.strategy['fail-fast'], false);
+  // The required matrix still owns both root checks, without repeating them in
+  // every shard or making a failure advisory to the parent aggregate.
+  for (const command of ['npm run lint', 'npx --no-install tsc --noEmit']) {
+    const steps = job.steps.filter(step => step.run === command);
+    assert.equal(steps.length, 1);
+    assert.equal(steps[0].if, 'matrix.shard == 1');
+    assert.equal(steps[0]['continue-on-error'], undefined);
+  }
+  assert.equal(job['continue-on-error'], undefined);
+  assert.ok(workflow.jobs['all-checks-passed'].needs.includes('code-quality'));
   const command = job.steps.find(step => step.name === 'Pure SDK unit contracts without live environment loading').run;
   assert.equal(command.trim(), 'npm run build:backend\ntimeout --signal=TERM --kill-after=5s 240s node scripts/ci-contract.mjs offline-unit --shard=${{ matrix.shard }}/8');
   const observed = [], shardSizes = [], shardCount = job.strategy.matrix.shard.length;
